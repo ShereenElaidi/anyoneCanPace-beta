@@ -662,3 +662,121 @@ describe('public library', () => {
     expect(list.every((r) => r.owner === null)).toBe(true);
   });
 });
+
+// ---------- publishing and pacers (step 3c) ----------
+
+import { PUBLIC_UPLOADS_PER_DAY } from './handler.ts';
+
+/** Makes `username` a pacer through the admin endpoints, as the admin screen does. */
+async function makePacer(admin: ReturnType<typeof browser>, username: string, role: 'pacer' | 'runner' = 'pacer') {
+  const found = (await (await admin.get(`/api/admin/users?username=${username}`)).json()) as { user: { id: string } };
+  return admin.patch(`/api/admin/users/${found.user.id}`, { role });
+}
+
+const publish = async (b: ReturnType<typeof browser>, body: Record<string, unknown> = { ...fixture(), confirmRights: true }) => {
+  const res = await b.post('/api/public/routes', body);
+  return { res, body: (await res.json()) as Record<string, any> };
+};
+
+/** The fixture moved `dLon` degrees east (track and bbox together, so it stays consistent). */
+function movedFixture(dLon: number) {
+  const f = fixture();
+  f.track.geometry.coordinates = f.track.geometry.coordinates.map(([lon, lat]: [number, number]) => [lon + dLon, lat]);
+  f.data.bbox = [f.data.bbox[0] + dLon, f.data.bbox[1], f.data.bbox[2] + dLon, f.data.bbox[3]];
+  return f;
+}
+
+describe('pacers and publishing', () => {
+  it('the admin finds someone by username and makes them a pacer; nobody else can', async () => {
+    const { b: admin } = await signedUp('auth0|admin', 'shereen');
+    const { b: sam } = await signedUp('auth0|sam', 'sam_runs', 'Sam');
+    const found = (await (await admin.get('/api/admin/users?username=SAM_RUNS')).json()) as Record<string, any>;
+    expect(found.user).toMatchObject({ username: 'sam_runs', displayName: 'Sam', role: 'runner', isAdmin: false });
+    expect(Object.keys(found.user).sort()).toEqual(['disabled', 'displayName', 'id', 'isAdmin', 'role', 'username']); // no email, no routes
+    expect((await admin.get('/api/admin/users?username=nobody')).status).toBe(404);
+
+    expect((await makePacer(admin, 'sam_runs')).status).toBe(200);
+    expect((await sam.me()).user.role).toBe('pacer');
+
+    // A pacer is not an admin.
+    expect((await sam.get('/api/admin/users?username=shereen')).status).toBe(404);
+    const adminId = ((await (await admin.get('/api/admin/users?username=shereen')).json()) as any).user.id;
+    expect((await admin.patch(`/api/admin/users/${adminId}`, { role: 'runner' })).status).toBe(400);
+    expect((await admin.patch(`/api/admin/users/${adminId}x`, { role: 'pacer' })).status).toBe(404);
+  });
+
+  it('only pacers and the admin publish; runners keep their routes personal', async () => {
+    const { b: admin } = await signedUp('auth0|admin', 'shereen');
+    const { b: sam } = await signedUp('auth0|sam', 'sam_runs', 'Sam');
+    expect((await publish(sam)).res.status).toBe(403);
+    expect((await publish(browser())).res.status).toBe(401);
+
+    await makePacer(admin, 'sam_runs');
+    const { res, body } = await publish(sam);
+    expect(res.status).toBe(201);
+    expect(body.route).toMatchObject({ name: 'Pi Day', verification: 'unverified', status: 'live', owner: { username: 'sam_runs', displayName: 'Sam' }, ownerIsAdmin: false });
+    expect(body.route.id).not.toBe('pi-day');
+
+    const list = await listPublic(browser());
+    expect(list.map((r) => r.id)).toContain(body.route.id);
+    const opened = (await (await browser().get(`/api/public/routes/${body.route.id}`)).json()) as Record<string, any>;
+    expect(opened.data.verification).toEqual({ status: 'unverified' });
+    expect(opened.owner).toEqual({ username: 'sam_runs', displayName: 'Sam' });
+    // Publishing doesn't add it to the pacer's personal routes.
+    expect(((await (await sam.get('/api/me/routes')).json()) as any).routes).toEqual([]);
+
+    const byAdmin = await publish(admin);
+    expect(byAdmin.body.route.ownerIsAdmin).toBe(true);
+  });
+
+  it('needs the sharing confirmation, a valid route, and a route inside the map area', async () => {
+    const { b: admin } = await signedUp('auth0|admin', 'shereen');
+    expect((await publish(admin, fixture())).body.error).toBe('confirm');
+    const bad = fixture();
+    bad.data.name = '';
+    expect((await publish(admin, { ...bad, confirmRights: true })).body.error).toBe('invalid-route');
+    // 0.2° east of Pi Day is past the Montréal map file (no R2 map here).
+    expect((await publish(admin, { ...movedFixture(0.2), confirmRights: true })).body.error).toBe('outside-map');
+  });
+
+  it(`keeps a pacer to ${PUBLIC_UPLOADS_PER_DAY} public routes a day; refused uploads don't count`, async () => {
+    const { b: admin } = await signedUp('auth0|admin', 'shereen');
+    const { b: sam } = await signedUp('auth0|sam', 'sam_runs');
+    await makePacer(admin, 'sam_runs');
+    await publish(sam, fixture()); // no confirmation: refused, not counted
+    for (let i = 0; i < PUBLIC_UPLOADS_PER_DAY; i++) expect((await publish(sam)).res.status).toBe(201);
+    expect((await publish(sam)).res.status).toBe(429);
+    expect((await publish(admin)).res.status).toBe(201); // no limit for the admin
+  });
+
+  it('demoting a pacer keeps their routes, credited to them, but takes away editing; promoting gives it back', async () => {
+    const { b: admin } = await signedUp('auth0|admin', 'shereen');
+    const { b: sam } = await signedUp('auth0|sam', 'sam_runs');
+    await makePacer(admin, 'sam_runs');
+    const { body } = await publish(sam);
+    const canEdit = async () =>
+      (await env.DB.prepare('SELECT owner_can_edit AS v FROM public_routes WHERE id = ?').bind(body.route.id).first<{ v: number }>())?.v;
+    expect(await canEdit()).toBe(1);
+
+    await makePacer(admin, 'sam_runs', 'runner');
+    expect((await sam.me()).user.role).toBe('runner');
+    expect(await canEdit()).toBe(0);
+    expect((await listPublic(browser())).find((r) => r.id === body.route.id)?.owner).toEqual({ username: 'sam_runs', displayName: 'Sam' });
+    expect((await publish(sam)).res.status).toBe(403);
+
+    await makePacer(admin, 'sam_runs');
+    expect(await canEdit()).toBe(1);
+  });
+
+  it('changing a role needs a recent admin sign-in; looking someone up doesn’t', async () => {
+    const earlier = Date.now() - ADMIN_SIGN_IN_MS - 60_000;
+    const admin = browser();
+    await admin.signIn('auth0|admin', { now: earlier });
+    await admin.post('/api/me/onboarding', { username: 'shereen', displayName: 'Shereen', age14: true }, { now: earlier });
+    await signedUp('auth0|sam', 'sam_runs');
+    const found = await admin.get('/api/admin/users?username=sam_runs');
+    expect(found.status).toBe(200);
+    const id = ((await found.json()) as any).user.id;
+    expect((await admin.patch(`/api/admin/users/${id}`, { role: 'pacer' })).status).toBe(403);
+  });
+});

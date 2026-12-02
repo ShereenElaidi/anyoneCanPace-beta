@@ -22,8 +22,8 @@ function mockServer() {
         return json(Array.from({ length: n }, (_, i) => ({ altitude: 30 + (i % 5), vertex: true })));
       }
       if (path === '/api/lookup/streets') return json({ elements: [{ tags: { name: 'Rue Clark' }, geometry: startLine }] });
-      if (path === '/api/me/routes' && init?.method === 'POST') {
-        saved.push(body);
+      if ((path === '/api/me/routes' || path === '/api/public/routes') && init?.method === 'POST') {
+        saved.push({ ...body, path });
         return json({ route: { id: 'srv1', name: body.data.name, stats: body.data.stats } }, 201);
       }
       return json({}, 404);
@@ -72,6 +72,37 @@ describe('adding a route', () => {
     expect(await draftStore().list()).toEqual([]); // saved: no longer a draft
     fireEvent.click(screen.getByRole('button', { name: 'DONE' }));
     expect(done).toHaveBeenCalled();
+  });
+
+  it('a pacer can publish to the public library, after confirming they may share it', async () => {
+    const saved = mockServer();
+    const done = vi.fn();
+    render(<AddRoute canPublish onDone={done} />);
+    fireEvent.change(screen.getByLabelText('GPX file'), { target: { files: [new File([piDayGpx], 'Pi.gpx')] } });
+    fireEvent.click(screen.getByRole('button', { name: 'BUILD THE ROUTE' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'NEXT: NAME AND DETAILS' }, { timeout: 5000 }));
+
+    expect(screen.getByText('Where should it go?')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'SAVE TO MY ROUTES' })).toBeTruthy(); // My routes stays the default
+    fireEvent.click(screen.getByRole('radio', { name: /public library/i }));
+    const publish = screen.getByRole('button', { name: 'PUBLISH TO THE LIBRARY' });
+    fireEvent.click(publish);
+    expect(saved).toHaveLength(0); // not without confirming the rights
+    fireEvent.click(screen.getByLabelText(/I may share this route/));
+    fireEvent.click(publish);
+
+    expect(await screen.findByText(/is in the public library/)).toBeTruthy();
+    expect(saved[0]).toMatchObject({ path: '/api/public/routes', confirmRights: true });
+  });
+
+  it('runners don’t get the choice: their routes are personal', async () => {
+    mockServer();
+    render(<AddRoute onDone={() => {}} />);
+    fireEvent.change(screen.getByLabelText('GPX file'), { target: { files: [new File([piDayGpx], 'Pi.gpx')] } });
+    fireEvent.click(screen.getByRole('button', { name: 'BUILD THE ROUTE' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'NEXT: NAME AND DETAILS' }, { timeout: 5000 }));
+    expect(screen.queryByText('Where should it go?')).toBeNull();
+    expect(screen.getByRole('button', { name: 'SAVE TO MY ROUTES' })).toBeTruthy();
   });
 
   it('shows the server’s reasons when a save is refused, and keeps the draft', async () => {

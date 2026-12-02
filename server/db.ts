@@ -237,6 +237,43 @@ export function accountsDb(db: D1Database) {
             ]),
           ),
 
+    /** A route a pacer or the admin published from their device, with a "published" change-log entry. */
+    publishPublicRoute: (r: {
+      id: string;
+      ownerId: string;
+      ownerIsAdmin: boolean;
+      summary: string;
+      data: string;
+      track: string;
+      gpx: string;
+      changeId: string;
+      now: number;
+    }) =>
+      db.batch([
+        db
+          .prepare(
+            `INSERT INTO public_routes (id, owner_id, owner_is_admin, owner_can_edit, status, summary, data, track, gpx, created_at, updated_at)
+             VALUES (?, ?, ?, 1, 'live', ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(r.id, r.ownerId, r.ownerIsAdmin ? 1 : 0, r.summary, r.data, r.track, r.gpx, r.now, r.now),
+        db
+          .prepare('INSERT INTO route_changes (id, route_id, actor_id, at, summary, before, after) VALUES (?, ?, ?, ?, ?, NULL, ?)')
+          .bind(r.changeId, r.id, r.ownerId, r.now, 'Published', r.data),
+      ]),
+
+    /**
+     * Makes someone a pacer or a runner (admin only, spec §1). A demoted pacer's
+     * public routes stay, credited to them, but only the admin edits them from
+     * then on; promoting them again gives that back.
+     */
+    setRole: (userId: string, role: Role) =>
+      db.batch([
+        db.prepare('UPDATE users SET role = ? WHERE id = ?').bind(role, userId),
+        db
+          .prepare('UPDATE public_routes SET owner_can_edit = ? WHERE owner_id = ? AND owner_is_admin = 0')
+          .bind(role === 'pacer' ? 1 : 0, userId),
+      ]),
+
     /** A route's change log, newest first. */
     routeChanges: (routeId: string) =>
       db

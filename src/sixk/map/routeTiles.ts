@@ -9,13 +9,14 @@
  * without loading MapLibre.
  */
 import { useEffect, useState } from 'react';
+import { ROUTE_MAPS_AREA } from './mapArea';
 
 export const ROUTE_MAPS: boolean = __ROUTE_MAPS__;
 
 /** Bump when the map in R2 is re-cut, so saved tiles are fetched again. */
 export const TILES_VERSION = '20261112';
 /** The area the map covers [west, south, east, north] (scripts/cut-map.ts --bbox). */
-export const MAP_AREA: [number, number, number, number] = [-74.6, 45.0, -70.9, 47.0];
+export const MAP_AREA = ROUTE_MAPS_AREA;
 /** Map around the route, as scripts/cut-map.ts uses for the route maps. */
 export const AROUND_ROUTE_M = 1100;
 /** Saved zooms: the route page's whole-route view down to street level (the map draws 16–18 from 15). */

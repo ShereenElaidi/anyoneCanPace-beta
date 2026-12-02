@@ -628,6 +628,16 @@ Reports: 20 per account per day. Lookups: enough for a few builds a day
      5 a day for pacers; published as unverified. **Promote/demote is brought
      forward from step 5:** a small admin screen (find by username → pacer or
      runner). Demoting sets `owner_can_edit` false on their routes.
+     **3c built 2026-12-02** (`POST /api/public/routes`, `GET`/`PATCH
+     /api/admin/users`, `src/sixk/map/mapArea.ts`): pacers and the admin pick
+     "My routes" (the default) or "Public library" in add-a-route; publishing
+     needs `confirmRights`, a route inside the map area (Montréal file, or the
+     Montréal–Québec box with per-route maps) and, for pacers, at most 5 a
+     day; it goes live as unverified with a "Published" change. Admin's
+     "Pacers" card finds someone by username; MAKE RUNNER takes two taps. The
+     admin's own role can't be changed. The route page says who added a
+     library route ("a former pacer" once the account is gone), so the
+     imported built-ins show the admin.
    - **3d Edit, withdraw, review, change log:** `PATCH`, withdraw, admin
      restore/delete, `POST …/review`; server-side checks with `edits.ts` and
      the description/tag/advisory validators; the existing review resets;

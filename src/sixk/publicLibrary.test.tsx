@@ -55,7 +55,7 @@ beforeEach(() => {
     vi.fn(async (path: string) => {
       if (!online) throw new TypeError('Failed to fetch');
       if (path === '/api/public/routes') return json({ routes: serverRoutes });
-      if (path === '/api/public/routes/server-loop') return json({ data: serverRoute, track: serverTrack });
+      if (path === '/api/public/routes/server-loop') return json({ data: serverRoute, track: serverTrack, owner: { displayName: 'Sam', username: 'sam_runs' } });
       if (path === '/api/me') return json({ state: 'signed-out' });
       return json({ error: 'not-found' }, 404);
     }),
@@ -130,6 +130,7 @@ describe('Route Library with the public library', () => {
     render(<SixKMode onSwitchMode={() => {}} />);
     fireEvent.click(await screen.findByRole('button', { name: /Server Loop/ }));
     expect(await screen.findByRole('heading', { name: 'Server Loop' })).toBeTruthy();
+    expect(await screen.findByText('Added to the library by Sam (@sam_runs).')).toBeTruthy();
     expect(location.search).toBe('?route=server-loop');
     expect(screen.queryByRole('button', { name: /^Pi Day/ })).toBeNull();
   });

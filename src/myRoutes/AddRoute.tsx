@@ -5,7 +5,8 @@
  * the device at every step, so leaving and coming back loses nothing.
  */
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ApiError, postApi, saveMyRoute } from '../account/api';
+import { ApiError, postApi, publishRoute, saveMyRoute } from '../account/api';
+import { inside, publicRouteArea } from '../sixk/map/mapArea';
 import { NAME_MAX, PLACE_MAX, validateTurns } from '../dev/routeEditor/edits';
 import { normalizeTurns } from '../dev/routeEditor/turnEdit';
 import { TurnEditor } from '../dev/routeEditor/TurnEditor';
@@ -20,8 +21,17 @@ import '../account/account.css';
 interface Props {
   /** An unsaved route to carry on with. */
   draft?: Draft | null;
-  onDone: () => void;
+  /** Pacers and the admin can also publish to the public library (spec §2, step 3c). */
+  canPublish?: boolean;
+  /** Back to the library; `where` says where a saved route went. */
+  onDone: (where?: Where) => void;
 }
+
+/** Where a finished route goes: the person's own routes, or the public library. */
+export type Where = 'mine' | 'public';
+
+/** Public routes stay where the app's map has streets (the server checks the same). */
+const PUBLIC_AREA = publicRouteArea(ROUTE_MAPS);
 
 type Stage = 'pick' | 'building' | 'turns' | 'details' | 'saved';
 
@@ -38,10 +48,12 @@ const nameFromFile = (file: string) =>
 /** Tags someone can give their own route ("Testing" is for the app's own test routes). */
 const TAG_CHOICES = Object.entries(ROUTE_TAGS).filter(([id]) => id !== 'testing');
 
-export default function AddRoute({ draft: resumed = null, onDone }: Props) {
+export default function AddRoute({ draft: resumed = null, canPublish = false, onDone }: Props) {
   const [stage, setStage] = useState<Stage>(resumed ? 'turns' : 'pick');
   const [draft, setDraft] = useState<Draft | null>(resumed);
   const [error, setError] = useState<string | null>(null);
+  const [where, setWhere] = useState<Where>('mine');
+  const [rightsConfirmed, setRightsConfirmed] = useState(false);
 
   // Keep the draft on the device whenever it changes (a moment after the last change).
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -59,7 +71,7 @@ export default function AddRoute({ draft: resumed = null, onDone }: Props) {
   return (
     <section className="acct-card add-route" aria-labelledby="add-route-title">
       <h2 id="add-route-title" className="acct__h2">
-        {stage === 'saved' ? 'Route saved' : 'Add a route'}
+        {stage === 'saved' ? (where === 'public' ? 'Route published' : 'Route saved') : 'Add a route'}
       </h2>
       {stage !== 'saved' && stage !== 'building' && <Steps stage={stage} />}
       {error && (
@@ -84,7 +96,7 @@ export default function AddRoute({ draft: resumed = null, onDone }: Props) {
               setStage('pick');
             }
           }}
-          onCancel={onDone}
+          onCancel={() => onDone()}
         />
       )}
 
@@ -97,7 +109,7 @@ export default function AddRoute({ draft: resumed = null, onDone }: Props) {
             setError(null);
             setStage('details');
           }}
-          onLater={onDone}
+          onLater={() => onDone()}
         />
       )}
 
@@ -105,6 +117,11 @@ export default function AddRoute({ draft: resumed = null, onDone }: Props) {
         <DetailsStep
           draft={draft}
           onChange={update}
+          canPublish={canPublish}
+          where={where}
+          onWhere={setWhere}
+          rightsConfirmed={rightsConfirmed}
+          onRightsConfirmed={setRightsConfirmed}
           onBack={() => setStage('turns')}
           onSave={async () => {
             setError(null);
@@ -120,7 +137,8 @@ export default function AddRoute({ draft: resumed = null, onDone }: Props) {
               turns: normalizeTurns(d.turns),
             };
             try {
-              await saveMyRoute(uploadBody({ ...draft, data }));
+              const body = uploadBody({ ...draft, data });
+              await (canPublish && where === 'public' ? publishRoute(body as Record<string, unknown>) : saveMyRoute(body));
               await draftStore().remove(draft.id);
               setStage('saved');
             } catch (err) {
@@ -133,10 +151,17 @@ export default function AddRoute({ draft: resumed = null, onDone }: Props) {
 
       {stage === 'saved' && draft && (
         <>
-          <p>
-            <strong>{draft.data.name}</strong> is in your routes ({km(draft.data.stats.distanceM)}). Only you can see it.
-          </p>
-          <button type="button" className="btn btn--primary btn--block" onClick={onDone}>
+          {where === 'public' ? (
+            <p>
+              <strong>{draft.data.name}</strong> is in the public library ({km(draft.data.stats.distanceM)}), marked as unverified
+              until you or the admin check it. Everyone can see and follow it.
+            </p>
+          ) : (
+            <p>
+              <strong>{draft.data.name}</strong> is in your routes ({km(draft.data.stats.distanceM)}). Only you can see it.
+            </p>
+          )}
+          <button type="button" className="btn btn--primary btn--block" onClick={() => onDone(where)}>
             DONE
           </button>
         </>
@@ -336,21 +361,37 @@ function TurnsStep({
 function DetailsStep({
   draft,
   onChange,
+  canPublish,
+  where,
+  onWhere,
+  rightsConfirmed,
+  onRightsConfirmed,
   onBack,
   onSave,
 }: {
   draft: Draft;
   onChange: (patch: Partial<Draft['data']>) => void;
+  canPublish: boolean;
+  where: Where;
+  onWhere: (w: Where) => void;
+  rightsConfirmed: boolean;
+  onRightsConfirmed: (ok: boolean) => void;
   onBack: () => void;
   onSave: () => Promise<void>;
 }) {
   const { data } = draft;
   const [saving, setSaving] = useState(false);
   const description = data.description ?? '';
-  const problem =
-    !data.name.trim()
-      ? 'Give the route a name.'
-      : (validateDescription(description.trim() || undefined)[0] ?? null);
+  const isPublic = canPublish && where === 'public';
+  const outsideMap = !inside(data.bbox, PUBLIC_AREA);
+  const problem = !data.name.trim()
+    ? 'Give the route a name.'
+    : (validateDescription(description.trim() || undefined)[0] ??
+      (isPublic && outsideMap
+        ? 'Public routes have to be inside the area the app’s map covers. Save this one to My routes instead.'
+        : isPublic && !rightsConfirmed
+          ? 'Confirm that you may share this route.'
+          : null));
   const set = (key: 'place' | 'description', value: string) => onChange({ [key]: value || undefined });
   const tags = data.tags ?? [];
 
@@ -401,13 +442,32 @@ function DetailsStep({
           placeholder="Water fountain at km 3"
         />
       </label>
+      {canPublish && (
+        <fieldset className="add-route__tags">
+          <legend>Where should it go?</legend>
+          <label className="acct-check">
+            <input type="radio" name="where" checked={where === 'mine'} onChange={() => onWhere('mine')} />
+            <span>My routes: only you can see it.</span>
+          </label>
+          <label className="acct-check">
+            <input type="radio" name="where" checked={where === 'public'} onChange={() => onWhere('public')} />
+            <span>Public library: everyone can see and follow it, credited to you. It starts as unverified.</span>
+          </label>
+          {isPublic && !outsideMap && (
+            <label className="acct-check">
+              <input type="checkbox" checked={rightsConfirmed} onChange={(e) => onRightsConfirmed(e.target.checked)} />
+              <span>I may share this route, and I understand it will be public.</span>
+            </label>
+          )}
+        </fieldset>
+      )}
       {problem && (
         <p className="acct-error" role="alert">
           {problem}
         </p>
       )}
       <button type="submit" className="btn btn--primary btn--block" disabled={!!problem || saving}>
-        {saving ? 'SAVING…' : 'SAVE TO MY ROUTES'}
+        {saving ? (isPublic ? 'PUBLISHING…' : 'SAVING…') : isPublic ? 'PUBLISH TO THE LIBRARY' : 'SAVE TO MY ROUTES'}
       </button>
       <button type="button" className="btn btn--secondary btn--small" onClick={onBack}>
         BACK TO THE TURNS

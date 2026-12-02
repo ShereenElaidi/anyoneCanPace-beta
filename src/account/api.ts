@@ -102,7 +102,28 @@ export const saveMyRoute = (body: unknown) => call<{ route: MyRouteSummary }>('P
 
 export const deleteMyRoute = (id: string) => call<{ ok: true }>('DELETE', `/api/me/routes/${encodeURIComponent(id)}`);
 
+// ---------- public library ----------
+
+/** Publishes a route built on the device (pacers and the admin). `confirmRights`: they said they may share it. */
+export const publishRoute = (body: Record<string, unknown>) =>
+  call<{ route: MyRouteSummary }>('POST', '/api/public/routes', { ...body, confirmRights: true });
+
 // ---------- admin ----------
+
+export interface AdminUserView {
+  id: string;
+  username: string;
+  displayName: string;
+  role: 'runner' | 'pacer';
+  isAdmin: boolean;
+  disabled: boolean;
+}
+
+export const findUser = (username: string) =>
+  call<{ user: AdminUserView }>('GET', `/api/admin/users?username=${encodeURIComponent(username)}`);
+
+export const setUserRole = (id: string, role: 'runner' | 'pacer') =>
+  call<{ user: AdminUserView }>('PATCH', `/api/admin/users/${encodeURIComponent(id)}`, { role });
 
 export interface ImportResult {
   added: string[];

@@ -21,6 +21,7 @@ import { elevationRequest, lookupElevation, lookupStreets, streetsQuery } from '
 import { editPersonalRoute, montrealDate, prepareBuiltIn, prepareUpload, summaryOf } from './routes.ts';
 import { DEFAULT_MAP_OBJECT, serveTile } from './mapTiles.ts';
 import type { RouteData, TrackFeature } from '../src/nav/types.ts';
+import { inside, publicRouteArea } from '../src/sixk/map/mapArea.ts';
 import {
   cleanDisplayName,
   displayNameProblem,
@@ -163,6 +164,19 @@ const ownerOf = (row: PublicRouteListRow) =>
 
 /** Built-in routes sent in one import: the app has a handful; this only bounds the request. */
 export const MAX_IMPORT_ROUTES = 50;
+
+/** Public uploads per pacer per day (spec §10). The admin has no limit. */
+export const PUBLIC_UPLOADS_PER_DAY = 5;
+
+/** What the admin sees about an account: names and role, never email or routes (spec §1). */
+const adminView = (u: UserRow, env: Env) => ({
+  id: u.id,
+  username: u.username,
+  displayName: u.display_name,
+  role: u.role,
+  isAdmin: isAdminUser(u, env),
+  disabled: !!u.disabled_at,
+});
 
 /** Counts this use and says whether it's still within the day's limit (keys are hashed, rows kept a day). */
 async function underDailyLimit(db: AccountsDb, env: Env, kind: string, userId: string, limit: number, now: number): Promise<boolean> {
@@ -326,7 +340,7 @@ export async function handle(request: Request, env: Env, now = Date.now()): Prom
     }
 
     // ----- everything below needs a session -----
-    if (!path.startsWith('/api/me') && !path.startsWith('/api/lookup/') && !path.startsWith('/api/admin/')) {
+    if (!path.startsWith('/api/me') && !path.startsWith('/api/lookup/') && !path.startsWith('/api/admin/') && path !== '/api/public/routes') {
       return problem(404, 'not-found', 'Not found.');
     }
     const current = await currentSession(request, db, now);
@@ -462,7 +476,69 @@ export async function handle(request: Request, env: Env, now = Date.now()): Prom
         return json({ added, skipped, failed });
       }
 
+      // Pacers (spec §1, brought forward to step 3c): find someone by username, make them a pacer or a runner.
+      if (path === '/api/admin/users' && method === 'GET') {
+        const found = await db.userByUsername(normalizeUsername(url.searchParams.get('username') ?? ''));
+        if (!found) return problem(404, 'not-found', 'No account with that username.');
+        return json({ user: adminView(found, env) });
+      }
+
+      const adminUserMatch = /^\/api\/admin\/users\/([^/]+)$/.exec(path);
+      if (adminUserMatch && method === 'PATCH') {
+        const target = await db.userById(decodeURIComponent(adminUserMatch[1]));
+        if (!target) return problem(404, 'not-found', 'No such account.');
+        const role = (await readJson(request)).role;
+        if (role !== 'pacer' && role !== 'runner') return problem(400, 'invalid', 'The role must be pacer or runner.');
+        if (isAdminUser(target, env)) return problem(400, 'admin', 'The admin’s role doesn’t change.');
+        await db.setRole(target.id, role);
+        const updated = await db.userById(target.id);
+        return json({ user: updated && adminView(updated, env) });
+      }
+
       return problem(404, 'not-found', 'Not found.');
+    }
+
+    // ----- publishing to the public library: pacers and the admin (spec §2, step 3c) -----
+    if (path === '/api/public/routes' && method === 'POST') {
+      if (!isAdmin && user.role !== 'pacer') return problem(403, 'not-a-pacer', 'Only pacers can add routes to the public library.');
+      const body = await readJson(request);
+      if (body.confirmRights !== true) {
+        return problem(400, 'confirm', 'Confirm that you may share this route and that it will be public.');
+      }
+      const id = randomToken(12);
+      const result = prepareUpload(body, id, montrealDate(now));
+      if (!result.ok) return problem(400, 'invalid-route', 'This route can’t be published.', { problems: result.errors.slice(0, 20) });
+      const { route } = result;
+      if (!inside(route.data.bbox, publicRouteArea(!!env.MAPS))) {
+        return problem(400, 'outside-map', 'Public routes have to be inside the area the app’s map covers. Save this one to My routes instead.');
+      }
+      if (!isAdmin && !(await underDailyLimit(db, env, 'publish', user.id, PUBLIC_UPLOADS_PER_DAY, now))) {
+        return problem(429, 'publish-limit', `You can publish up to ${PUBLIC_UPLOADS_PER_DAY} routes a day. Try again tomorrow.`);
+      }
+      await db.publishPublicRoute({
+        id,
+        ownerId: user.id,
+        ownerIsAdmin: isAdmin,
+        summary: JSON.stringify(route.summary),
+        data: JSON.stringify(route.data),
+        track: JSON.stringify(route.track),
+        gpx: route.gpx,
+        changeId: randomToken(12),
+        now,
+      });
+      return json(
+        {
+          route: {
+            ...route.summary,
+            advisories: route.data.advisories,
+            status: 'live',
+            owner: { username: user.username, displayName: user.display_name },
+            ownerIsAdmin: isAdmin,
+            updatedAt: now,
+          },
+        },
+        201,
+      );
     }
 
     // ----- personal routes: only ever the signed-in person's own -----

@@ -165,6 +165,36 @@ describe('admin: import built-in routes', () => {
   });
 });
 
+describe('admin: pacers', () => {
+  it('finds someone by username, makes them a pacer, and takes two taps to make them a runner again', async () => {
+    const admin = { ...ready, user: { ...ready.user, isAdmin: true } };
+    let person = { id: 'u1', username: 'sam_runs', displayName: 'Sam', role: 'runner', isAdmin: false, disabled: false };
+    const calls = mockApi((method, path, body: any) => {
+      if (path === '/api/me') return { body: admin };
+      if (path === '/api/me/sessions') return { body: { sessions: [] } };
+      if (path === '/api/me/routes') return { body: { routes: [] } };
+      if (path === '/api/admin/users?username=sam_runs') return { body: { user: person } };
+      if (path === '/api/admin/users/u1' && method === 'PATCH') {
+        person = { ...person, role: body.role };
+        return { body: { user: person } };
+      }
+      return { status: 404, body: { error: 'not-found', message: 'No account with that username.' } };
+    });
+    render(<AccountMode onSwitchMode={() => {}} />);
+    fireEvent.change(await screen.findByLabelText('Their username'), { target: { value: ' Sam_Runs ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'FIND' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'MAKE PACER' }));
+    expect(await screen.findByText('Pacer')).toBeTruthy();
+    expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({ role: 'pacer' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'MAKE RUNNER' }));
+    expect(calls.filter((c) => c.method === 'PATCH')).toHaveLength(1); // first tap only arms it
+    fireEvent.click(screen.getByRole('button', { name: /TAP AGAIN/ }));
+    await waitFor(() => expect(calls.filter((c) => c.method === 'PATCH')).toHaveLength(2));
+    expect(await screen.findByRole('button', { name: 'MAKE PACER' })).toBeTruthy();
+  });
+});
+
 describe('account links and rules', () => {
   it('reads and removes ?account', () => {
     expect(accountReturn('?account')).toBe('');

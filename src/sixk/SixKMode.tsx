@@ -58,8 +58,8 @@ export default function SixKMode({ onSwitchMode, openRoute }: Props) {
   const [listReady, setListReady] = useState(!__ACCOUNTS__);
   const listRef = useRef(list);
   listRef.current = list;
-  useEffect(() => {
-    if (!__ACCOUNTS__) return;
+  const loadList = useCallback(() => {
+    if (!__ACCOUNTS__) return () => {};
     let cancelled = false;
     void publicLibrary()
       .then((m) => m.loadPublicList())
@@ -72,6 +72,7 @@ export default function SixKMode({ onSwitchMode, openRoute }: Props) {
       cancelled = true;
     };
   }, []);
+  useEffect(loadList, [loadList]);
 
   // The route a shared link means (it may carry the share text glued on: see matchSharedRoute).
   // Built-in routes are known at once; with accounts, the link waits for the public list.
@@ -99,12 +100,17 @@ export default function SixKMode({ onSwitchMode, openRoute }: Props) {
   const [tab, setTab] = useState<'all' | 'mine'>('all');
   // Adding a route needs a signed-in account and a connection (offline, the list is the saved copy).
   const [canAdd, setCanAdd] = useState(false);
+  // Pacers and the admin can also publish what they add to the public library.
+  const [canPublish, setCanPublish] = useState(false);
   const loadMine = useCallback(() => {
     if (!__ACCOUNTS__) return () => {};
     let cancelled = false;
     void getMe()
       .then((me) => {
-        if (!cancelled) setCanAdd(me.state === 'ready');
+        if (!cancelled) {
+          setCanAdd(me.state === 'ready');
+          setCanPublish(me.state === 'ready' && (me.user.role === 'pacer' || me.user.isAdmin));
+        }
         return me.state === 'ready' || me.state === 'offline' ? myRoutes().then((m) => m.loadMyRoutesList()) : null;
       })
       .then((list) => !cancelled && setMyList(list))
@@ -305,9 +311,12 @@ export default function SixKMode({ onSwitchMode, openRoute }: Props) {
             <AddRouteView
               key={view.draftId ?? 'new'}
               draftId={view.draftId ?? null}
-              onDone={() => {
+              canPublish={canPublish}
+              onDone={(where) => {
                 loadMine();
-                setTab('mine');
+                // A published route shows in All routes; a saved one (or none) in My routes.
+                if (where === 'public') loadList();
+                setTab(where === 'public' ? 'all' : 'mine');
                 go({ name: 'library' });
               }}
             />
@@ -329,12 +338,20 @@ export default function SixKMode({ onSwitchMode, openRoute }: Props) {
 }
 
 /** Adding a route inside the library: loads the draft to carry on with (kept on this device), if any. */
-function AddRouteView({ draftId, onDone }: { draftId: string | null; onDone: () => void }) {
+function AddRouteView({
+  draftId,
+  canPublish,
+  onDone,
+}: {
+  draftId: string | null;
+  canPublish: boolean;
+  onDone: (where?: import('../myRoutes/AddRoute').Where) => void;
+}) {
   const [draft, setDraft] = useState<import('../myRoutes/build').Draft | null | undefined>(draftId ? undefined : null);
   useEffect(() => {
     if (!draftId) return;
     void import('../myRoutes/drafts').then((m) => m.draftStore().get(draftId)).then((d) => setDraft(d ?? null));
   }, [draftId]);
   if (!AddRoute || draft === undefined) return <p className="loading">Loading…</p>;
-  return <AddRoute draft={draft} onDone={onDone} />;
+  return <AddRoute draft={draft} canPublish={canPublish} onDone={onDone} />;
 }

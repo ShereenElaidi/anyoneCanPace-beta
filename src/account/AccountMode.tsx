@@ -10,6 +10,7 @@ import {
   deleteMyRoute,
   listMyRoutes,
   finishOnboarding,
+  findUser,
   getMe,
   goToSignIn,
   importBuiltInRoutes,
@@ -17,8 +18,10 @@ import {
   newRecoveryCode,
   recover,
   signOut,
+  setUserRole,
   signOutDevice,
   updateProfile,
+  type AdminUserView,
   type DeviceSession,
   type ImportResult,
   type Me,
@@ -411,6 +414,7 @@ function SettingsView({
         <p className="acct-small">{user.isAdmin ? 'Admin' : ROLE_LABEL[user.role]}</p>
       </section>
       <MyRoutesSection />
+      {user.isAdmin && <PacersSection />}
       {user.isAdmin && <ImportBuiltInSection />}
       <ProfileForm me={me} onChanged={onChanged} />
       <RecoverySection onCode={onCode} />
@@ -663,6 +667,90 @@ function MyRoutesSection() {
         </ul>
       )}
       {routes && routes.length === 0 && <p>No routes yet.</p>}
+    </section>
+  );
+}
+
+/**
+ * Admin only (spec §1, step 3c): find someone by username and make them a
+ * pacer (they can publish to the public library) or a runner again. Demoting
+ * keeps their public routes, but only the admin can edit them from then on.
+ */
+function PacersSection() {
+  const [query, setQuery] = useState('');
+  const [found, setFound] = useState<AdminUserView | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const confirm = useConfirm();
+
+  const find = (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setFound(null);
+    const name = normalizeUsername(query);
+    if (!name) return;
+    setBusy(true);
+    findUser(name)
+      .then((r) => setFound(r.user))
+      .catch((err) => setError(errorText(err)))
+      .finally(() => setBusy(false));
+  };
+  const change = (role: 'runner' | 'pacer') => {
+    if (!found) return;
+    setError(null);
+    setBusy(true);
+    setUserRole(found.id, role)
+      .then((r) => setFound(r.user))
+      .catch((err) => setError(errorText(err)))
+      .finally(() => setBusy(false));
+  };
+
+  return (
+    <section className="acct-card" aria-labelledby="acct-pacers-title">
+      <h2 id="acct-pacers-title" className="acct__h2">
+        Pacers (admin)
+      </h2>
+      <p className="acct-small">Pacers can publish routes to the public library. Find someone by their username.</p>
+      <form onSubmit={find}>
+        <label className="acct-field">
+          <span>Their username</span>
+          <input value={query} onChange={(e) => setQuery(e.target.value)} maxLength={USERNAME_MAX} autoCapitalize="none" autoCorrect="off" spellCheck={false} />
+        </label>
+        <button type="submit" className="btn btn--secondary btn--small" disabled={busy || !query.trim()}>
+          FIND
+        </button>
+      </form>
+      {error && (
+        <p className="acct-error" role="alert">
+          {error}
+        </p>
+      )}
+      {found && (
+        <div role="status">
+          <p className="acct-who">
+            <span className="acct-who__name">{found.displayName}</span> <span className="acct-who__handle">@{found.username}</span>
+          </p>
+          <p className="acct-small">
+            {found.isAdmin ? 'Admin' : ROLE_LABEL[found.role]}
+            {found.disabled ? ' · disabled' : ''}
+          </p>
+          {!found.isAdmin &&
+            (found.role === 'runner' ? (
+              <button type="button" className="btn btn--primary btn--small" disabled={busy} onClick={() => change('pacer')}>
+                MAKE PACER
+              </button>
+            ) : (
+              <button
+                type="button"
+                className={`btn btn--secondary btn--small${confirm.armed ? ' is-confirming' : ''}`}
+                disabled={busy}
+                onClick={() => confirm.tap(() => change('runner'))}
+              >
+                {confirm.armed ? 'TAP AGAIN: THEY LOSE EDITING' : 'MAKE RUNNER'}
+              </button>
+            ))}
+        </div>
+      )}
     </section>
   );
 }

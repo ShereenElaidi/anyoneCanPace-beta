@@ -18,6 +18,11 @@ export interface LoadedRoute {
   data: RouteData;
   track: TrackFeature;
   prepared: PreparedRoute;
+  /**
+   * Who added a public-library route (spec §2): their names, null once their
+   * account is gone ("former pacer"). Absent for built-in and personal routes.
+   */
+  addedBy?: { displayName: string; username: string } | null;
 }
 
 const cache = new Map<string, Promise<LoadedRoute>>();

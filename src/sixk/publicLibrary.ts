@@ -56,7 +56,7 @@ export async function loadPublicList(now = Date.now()): Promise<PublicList> {
 export async function loadPublicRoute(id: string, source: PublicList['source']): Promise<LoadedRoute> {
   const builtIn = () => import('./data').then((m) => m.loadRoute(id));
   if (source === 'built-in') return builtIn();
-  let body: { data: RouteData; track: TrackFeature } | null = null;
+  let body: { data: RouteData; track: TrackFeature; owner?: LoadedRoute['addedBy'] } | null = null;
   try {
     const res = await fetch(`/api/public/routes/${encodeURIComponent(id)}`, { credentials: 'same-origin' });
     if (res.status === 404) {
@@ -64,8 +64,8 @@ export async function loadPublicRoute(id: string, source: PublicList['source']):
       throw new Error('This route isn’t in the library any more.');
     }
     if (!res.ok) throw new TypeError('server unavailable');
-    body = (await res.json()) as { data: RouteData; track: TrackFeature };
-    await copies.put(routeKey(id), { data: body.data, track: body.track });
+    body = (await res.json()) as { data: RouteData; track: TrackFeature; owner: LoadedRoute['addedBy'] };
+    await copies.put(routeKey(id), { data: body.data, track: body.track, owner: body.owner });
   } catch (err) {
     if (!(err instanceof TypeError)) throw err; // a network failure is a TypeError: use a copy
     body = await copies.read(routeKey(id));
@@ -78,7 +78,12 @@ export async function loadPublicRoute(id: string, source: PublicList['source']):
     }
   }
   const { prepareRoute } = await import('../nav/route');
-  return { data: body.data, track: body.track, prepared: prepareRoute(body.track.geometry.coordinates, body.data.turns) };
+  return {
+    data: body.data,
+    track: body.track,
+    prepared: prepareRoute(body.track.geometry.coordinates, body.data.turns),
+    ...(body.owner !== undefined ? { addedBy: body.owner } : {}),
+  };
 }
 
 /** Every route's own advisories, as notices for the dashboard (as advisories/routeAdvisories.ts does for the built-in files). */

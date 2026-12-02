@@ -132,6 +132,12 @@ export function RoutePage({ route, onStart, personal = false }: Props) {
         <NoticeList notices={notices} lastChecked={file.lastChecked} empty="No advisories for this route right now." />
       </section>
 
+      {route.addedBy !== undefined && (
+        <p className="credits">
+          Added to the library by{' '}
+          {route.addedBy ? `${route.addedBy.displayName} (@${route.addedBy.username})` : 'a former pacer'}.
+        </p>
+      )}
       <p className="credits">
         {data.source?.attribution ?? '© OpenStreetMap contributors'}. Map data © OpenStreetMap contributors, tiles by
         Protomaps.
