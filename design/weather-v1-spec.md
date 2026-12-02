@@ -73,7 +73,7 @@ Resulting defaults:
 
 | Item | When | Source |
 |---|---|---|
-| Light gloves | T ≤ 5, until mittens | approved |
+| Light gloves | T ≤ 8, until mittens; "Run cold?" option at 8 < T ≤ 10 | changed after the Sun 8 Nov 2026 run (6.9 °C, felt 3.9 °C, hands cold) |
 | Ear headband | T ≤ 0, until toque | approved |
 | Mittens (replace gloves) | T ≤ −10 | approved |
 | Toque (replaces headband) | T ≤ −10 | approved |
@@ -267,7 +267,7 @@ Scenario table (Rounds 1 and 2 as approved):
 | 6 | −10, dry, 30 km/h | thermal + insulated + windproof shell + winter tights + mittens + toque + neck warmer; socks; waiting layer |
 | 7 | 0, wet snow, windy | long sleeve + light jacket under waterproof shell + tights + gloves + headband; waiting; dry clothes |
 | 8 | −20, dry, 15 km/h | winter outfit + mittens + toque + neck; socks; waiting; frostbite if WC ≤ −27 |
-| 9 | 7, dry, calm | long sleeve + shorts; "Run cold? tights" |
+| 9 | 7, dry, calm | long sleeve + shorts + light gloves; "Run cold? tights" |
 | 10 | 2, dry, calm | long sleeve + tights + light gloves; "Run cold? light jacket" |
 | 11 | −3, dry, calm | long sleeve + light jacket + tights + gloves + headband; "Run cold? thermal" |
 | 12 | 15, dry, 35 km/h | tee + shorts; wind note only |

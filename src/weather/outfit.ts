@@ -66,7 +66,8 @@ export const OPTIONAL_BAND_C = 2;
 
 /** At or below (°C). */
 export const ACCESSORIES = {
-  lightGloves: 5,
+  /** Hands cool fast and can't warm up by running: gloves from 8 °C, optional up to 10 °C. */
+  lightGloves: 8,
   headband: 0,
   /** Mittens, toque, neck warmer and the thermal-socks suggestion replace/join at this point. */
   deepCold: -10,
@@ -320,6 +321,8 @@ export function whatToWear(w: OutfitInput): Outfit {
       id: 'insulated-jacket',
       text: 'Run cold? Go full winter: insulated jacket, windproof shell and winter tights.',
     });
+  if (!hands && t > ACCESSORIES.lightGloves && t <= ACCESSORIES.lightGloves + OPTIONAL_BAND_C)
+    optional.push({ id: 'light-gloves', text: 'Run cold? Wear light gloves.' });
   if (windy && !neck && t <= WIND.neckOfferAtC)
     optional.push({ id: 'neck-warmer', text: 'Windy and cold: a neck warmer protects your neck and face.' });
   if (deep) optional.push({ id: 'thermal-socks', text: 'Thermal socks help, if they still fit in your shoes.' });
