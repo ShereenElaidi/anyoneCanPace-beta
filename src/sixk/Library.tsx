@@ -3,7 +3,6 @@ import duck from '../assets/duck-runner.webp';
 import { formatKm } from '../nav/banner';
 import type { RouteKind, RouteSummary } from '../nav/types';
 import { verificationText } from '../nav/verification';
-import { manifest } from './data';
 import { estimateTime, FILTERS, KIND_WORD, matchesFilter, ROUTE_TAGS, sortRoutes, terrainText, visibleRoutes, type RouteFilter, type RouteSort } from './describe';
 import { mapStatusText, saveMap, shouldAutoSave, useOfflineMap, type MapStatus } from './map/offlineMap';
 import { ROUTE_MAPS } from './map/routeTiles';
@@ -15,6 +14,10 @@ export const KIND_LABEL: Record<RouteKind, string> = {
 };
 
 interface Props {
+  /** The routes to list: built into the app, or the public library from the server (accounts builds). */
+  routes: RouteSummary[];
+  /** A line above the list, e.g. that it's the copy saved on this device while offline. */
+  listNote?: string | null;
   onOpen: (id: string) => void;
   /** Seconds per km, for the time estimates. */
   pace: number;
@@ -27,14 +30,14 @@ interface Props {
   onShowTesting: (show: boolean) => void;
 }
 
-export function Library({ onOpen, pace, sort, filter, onFilter, showTesting, onShowTesting }: Props) {
+export function Library({ routes: allRoutes, listNote, onOpen, pace, sort, filter, onFilter, showTesting, onShowTesting }: Props) {
   const status = useOfflineMap();
   useMapAutoSave(status);
   // Saved and current: a quiet line at the bottom. Anything else needs attention, at the top.
   // Per-route maps: each route page saves its own area, so the one-file map is neither shown nor saved here.
   const mapFine = ROUTE_MAPS || (status.state === 'saved' && !status.outdated);
   const routes = sortRoutes(
-    visibleRoutes(manifest.routes, showTesting).filter((r) => matchesFilter(r, filter)),
+    visibleRoutes(allRoutes, showTesting).filter((r) => matchesFilter(r, filter)),
     sort,
   );
   const filterLabel = FILTERS.find((f) => f.id === filter)?.label ?? '';
@@ -69,7 +72,12 @@ export function Library({ onOpen, pace, sort, filter, onFilter, showTesting, onS
             </button>
           </p>
         )}
-        {manifest.routes.length === 0 ? (
+        {listNote && (
+          <p className="lib-filter" role="status">
+            {listNote}
+          </p>
+        )}
+        {allRoutes.length === 0 ? (
           <p>No routes yet.</p>
         ) : routes.length === 0 ? (
           <p className="lib-empty">No routes in this category yet.</p>

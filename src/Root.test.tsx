@@ -224,7 +224,8 @@ describe('shared route links', () => {
     history.replaceState(null, '', '/?route=gone-route');
     render(<Root />);
     expect(await screen.findByRole('heading', { name: 'Route Library' })).toBeTruthy();
-    expect(screen.getByText(/The shared route isn’t in this version of the app/)).toBeTruthy();
+    // With accounts the link waits for the public list (here: unreachable, so the built-in routes).
+    expect(await screen.findByText(/The shared route isn’t in this version of the app/)).toBeTruthy();
     expect(location.search).toBe('');
   });
 });

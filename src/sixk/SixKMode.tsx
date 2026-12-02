@@ -2,7 +2,8 @@ import { UpdateBanner } from '../components/UpdateBanner';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { loadRoutePace, loadRouteSort, saveRoutePace, saveRouteSort } from '../lib/prefs';
 import { matchSharedRoute, withoutRouteParam, withRouteParam } from '../lib/routeLink';
-import { loadRoute, manifest, type LoadedRoute } from './data';
+import { loadRoute, type LoadedRoute } from './data';
+import { builtInList, savedAtText, type PublicList } from './routeList';
 import { availableFilters, isRouteSort, nearestPace, PACE_DEFAULT, SORT_DEFAULT, visibleRoutes, type RouteFilter, type RouteSort } from './describe';
 import { FollowView } from './FollowView';
 import { Library } from './Library';
@@ -15,6 +16,8 @@ import type { MyRoutesList as MyList } from '../myRoutes/load';
 
 // Personal routes load their code only in builds with accounts (__ACCOUNTS__), so other builds don't ship it.
 const myRoutes = () => import('../myRoutes/load');
+// The public library from the server: accounts builds only (spec step 3b); others list the built-in routes.
+const publicLibrary = () => import('./publicLibrary');
 const AddRoute = __ACCOUNTS__ ? lazy(() => import('../myRoutes/AddRoute')) : null;
 import './sixk.css';
 
@@ -32,7 +35,6 @@ interface Props {
   openRoute?: string | null;
 }
 
-const routeIds = manifest.routes.map((r) => r.id);
 
 /**
  * The address for a screen: a route (its page or following it) shows `?route=<id>`,
@@ -50,11 +52,36 @@ const addressFor = (view: View) =>
  * route menu instead (ending a route always needs the menu).
  */
 export default function SixKMode({ onSwitchMode, openRoute }: Props) {
+  // The routes the library lists. With accounts, the public library from the server replaces the
+  // built-in list once fetched (or the copy saved on this device); until then, nothing is opened.
+  const [list, setList] = useState<PublicList>(builtInList);
+  const [listReady, setListReady] = useState(!__ACCOUNTS__);
+  const listRef = useRef(list);
+  listRef.current = list;
+  useEffect(() => {
+    if (!__ACCOUNTS__) return;
+    let cancelled = false;
+    void publicLibrary()
+      .then((m) => m.loadPublicList())
+      .then((l) => {
+        if (cancelled) return;
+        setList(l);
+        setListReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // The route a shared link means (it may carry the share text glued on: see matchSharedRoute).
-  const [linkedRoute] = useState(() => (openRoute ? matchSharedRoute(openRoute, routeIds) : null));
+  // Built-in routes are known at once; with accounts, the link waits for the public list.
+  const [linkedRoute, setLinkedRoute] = useState(() =>
+    openRoute && !__ACCOUNTS__ ? matchSharedRoute(openRoute, list.routes.map((r) => r.id)) : null,
+  );
+  const [linkPending, setLinkPending] = useState(() => !!openRoute && __ACCOUNTS__);
   const [view, setView] = useState<View>(() => (linkedRoute ? { name: 'route', id: linkedRoute } : { name: 'library' }));
   // A link to a route this version doesn't have (renamed, removed, or the app is older than the link).
-  const [missingRoute, setMissingRoute] = useState(() => !!openRoute && !linkedRoute);
+  const [missingRoute, setMissingRoute] = useState(() => !!openRoute && !__ACCOUNTS__ && !linkedRoute);
   const [route, setRoute] = useState<LoadedRoute | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [menuRequest, setMenuRequest] = useState(0);
@@ -92,7 +119,7 @@ export default function SixKMode({ onSwitchMode, openRoute }: Props) {
   const changeShowTesting = useCallback((show: boolean) => {
     setShowTesting(show);
     // Hiding them can leave a filter that only matched testing routes ("10 km+"): back to All.
-    if (!show) setFilter((f) => (availableFilters(visibleRoutes(manifest.routes, false)).some((a) => a.id === f) ? f : 'all'));
+    if (!show) setFilter((f) => (availableFilters(visibleRoutes(listRef.current.routes, false)).some((a) => a.id === f) ? f : 'all'));
   }, []);
   const changePace = useCallback((p: number) => {
     setPace(p);
@@ -111,34 +138,48 @@ export default function SixKMode({ onSwitchMode, openRoute }: Props) {
   // and tidy the address (one for a route this version doesn't have is dropped). Once, even in StrictMode.
   const linkHandled = useRef(false);
   useEffect(() => {
-    if (!openRoute || linkHandled.current) return;
+    if (!openRoute || !listReady || linkHandled.current) return;
     linkHandled.current = true;
+    // With accounts, match the link now that the public list is known.
+    const target = __ACCOUNTS__ ? matchSharedRoute(openRoute, listRef.current.routes.map((r) => r.id)) : linkedRoute;
+    if (__ACCOUNTS__) {
+      setLinkedRoute(target);
+      setLinkPending(false);
+      if (target) setView({ name: 'route', id: target });
+      else setMissingRoute(true);
+    }
     try {
       const library: View = { name: 'library' };
       history.replaceState({ sixk: library }, '', addressFor(library));
-      if (linkedRoute) {
-        const page: View = { name: 'route', id: linkedRoute };
+      if (target) {
+        const page: View = { name: 'route', id: target };
         history.pushState({ sixk: page }, '', addressFor(page));
       }
     } catch {
       // History unavailable (some embedded browsers): in-app buttons still work.
     }
-  }, [openRoute, linkedRoute]);
+  }, [openRoute, linkedRoute, listReady]);
 
   const id = view.name === 'route' || view.name === 'follow' ? view.id : null;
   const mine = (view.name === 'route' || view.name === 'follow') && !!view.mine;
   useEffect(() => {
-    if (!id) return;
+    // A public route comes from wherever the list did, so wait for the list (accounts builds).
+    if (!id || (!mine && !listReady)) return;
     let cancelled = false;
     setError(null);
-    (__ACCOUNTS__ && mine ? myRoutes().then((m) => m.loadMyRoute(id)) : loadRoute(id)).then(
+    const load = !__ACCOUNTS__
+      ? loadRoute(id)
+      : mine
+        ? myRoutes().then((m) => m.loadMyRoute(id))
+        : publicLibrary().then((m) => m.loadPublicRoute(id, listRef.current.source));
+    load.then(
       (r) => !cancelled && setRoute(r),
       (e: unknown) => !cancelled && setError(e instanceof Error ? e.message : 'Could not load the route'),
     );
     return () => {
       cancelled = true;
     };
-  }, [id, mine]);
+  }, [id, mine, listReady]);
 
   const go = useCallback((next: View) => {
     try {
@@ -173,7 +214,7 @@ export default function SixKMode({ onSwitchMode, openRoute }: Props) {
         ? 'My routes'
       : mine
         ? (loaded?.data.name ?? myList?.routes.find((r) => r.id === id)?.name ?? 'Route')
-        : (manifest.routes.find((r) => r.id === id)?.name ?? 'Route');
+        : (loaded?.data.name ?? list.routes.find((r) => r.id === id)?.name ?? 'Route');
 
   if (view.name === 'follow') {
     if (!loaded) return <p className="loading">{error ?? 'Loading route…'}</p>;
@@ -222,7 +263,9 @@ export default function SixKMode({ onSwitchMode, openRoute }: Props) {
                 </button>
               </div>
             )}
-            {__ACCOUNTS__ && myList && tab === 'mine' ? (
+            {linkPending ? (
+              <p className="loading">Opening the shared route…</p>
+            ) : __ACCOUNTS__ && myList && tab === 'mine' ? (
               <MyRoutesList
                 list={myList}
                 pace={pace}
@@ -231,6 +274,8 @@ export default function SixKMode({ onSwitchMode, openRoute }: Props) {
               />
             ) : (
             <Library
+              routes={list.routes}
+              listNote={list.source === 'copy' && list.savedAt ? `Offline: the route list saved ${savedAtText(list.savedAt)}.` : null}
               onOpen={(routeId) => go({ name: 'route', id: routeId })}
               pace={pace}
               sort={sort}
@@ -243,7 +288,7 @@ export default function SixKMode({ onSwitchMode, openRoute }: Props) {
             <LibrarySettings
               open={settingsOpen}
               onClose={() => setSettingsOpen(false)}
-              routes={manifest.routes}
+              routes={list.routes}
               pace={pace}
               onPace={changePace}
               sort={sort}

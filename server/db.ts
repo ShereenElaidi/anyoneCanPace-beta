@@ -190,13 +190,14 @@ export function accountsDb(db: D1Database) {
     listPublicRoutes: (viewer: { userId: string; isAdmin: boolean } | null) =>
       db
         .prepare(
-          `SELECT p.id, p.summary, p.status, p.owner_id, p.owner_is_admin, p.updated_at, u.username, u.display_name
+          `SELECT p.id, p.summary, p.status, p.owner_id, p.owner_is_admin, p.updated_at, u.username, u.display_name,
+                  json_extract(p.data, '$.advisories') AS advisories
            FROM public_routes p LEFT JOIN users u ON u.id = p.owner_id
            WHERE p.status = 'live' OR ? = 1 OR (p.owner_id IS NOT NULL AND p.owner_id = ?)
            ORDER BY p.id`,
         )
         .bind(viewer?.isAdmin ? 1 : 0, viewer?.userId ?? null)
-        .all<PublicRouteListRow>()
+        .all<PublicRouteListRow & { advisories: string | null }>()
         .then((r) => r.results),
 
     publicRoute: (id: string) =>

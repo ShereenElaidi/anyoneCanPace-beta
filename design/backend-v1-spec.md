@@ -614,6 +614,15 @@ Reports: 20 per account per day. Lookups: enough for a few builds a day
      route advisories and the dashboard's route names use the public list, with
      a copy on the device for offline ("from <time>"), like My routes. Before
      the first fetch, the built-in files are the fallback.
+     **3b built 2026-12-02** (`src/sixk/publicLibrary.ts`, `src/sixk/routeList.ts`,
+     `src/lib/cacheCopy.ts`): `SixKMode` lists the server's live routes (copy in
+     Cache Storage, "Offline: the route list saved <time>"); a shared link waits
+     for the list, so routes only the server has open too; a route opens from
+     the server, then its copy, then the built-in file. An empty server list
+     (a database not yet filled) keeps the built-in routes. The list carries
+     each route's advisories (`json_extract` on `data`) for the dashboard,
+     which takes route names and route advisories from it. Builds without
+     accounts don't contain any of this.
    - **3c Publishing + pacers:** add-a-route offers "My routes" or "Public
      library" to pacers and the admin; confirm sharing rights; map-area check;
      5 a day for pacers; published as unverified. **Promote/demote is brought

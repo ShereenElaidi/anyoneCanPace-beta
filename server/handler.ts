@@ -298,6 +298,8 @@ export async function handle(request: Request, env: Env, now = Date.now()): Prom
       return json({
         routes: rows.map((r) => ({
           ...JSON.parse(r.summary),
+          // Each route's own advisories, for the dashboard (spec §2: it no longer reads manifest.json).
+          advisories: r.advisories ? JSON.parse(r.advisories) : [],
           status: r.status,
           owner: ownerOf(r),
           ownerIsAdmin: r.owner_is_admin === 1,

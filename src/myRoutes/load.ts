@@ -6,45 +6,18 @@
  * and account deletion (clearMyRoutesCopies).
  */
 import { ApiError, listMyRoutes, type MyRouteSummary } from '../account/api';
+import { cacheCopies } from '../lib/cacheCopy';
 import { prepareRoute } from '../nav/route';
 import type { RouteData, TrackFeature } from '../nav/types';
 import type { LoadedRoute } from '../sixk/data';
 
-const CACHE = 'anyonecanpace-my-routes';
+const copies = cacheCopies('anyonecanpace-my-routes');
+const putCopy = copies.put;
+const readCopy = copies.read;
+const deleteCopy = copies.remove;
 // Keys under the app's own origin; never fetched, only used as cache keys.
 const LIST_KEY = '/__my-routes/list';
 const routeKey = (id: string) => `/__my-routes/route/${encodeURIComponent(id)}`;
-
-const hasCaches = () => typeof caches !== 'undefined';
-
-async function putCopy(key: string, value: unknown) {
-  if (!hasCaches()) return;
-  try {
-    const cache = await caches.open(CACHE);
-    await cache.put(key, new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } }));
-  } catch {
-    // Storage full or blocked: the route still works while online.
-  }
-}
-
-async function readCopy<T>(key: string): Promise<T | null> {
-  if (!hasCaches()) return null;
-  try {
-    const res = await (await caches.open(CACHE)).match(key);
-    return res ? ((await res.json()) as T) : null;
-  } catch {
-    return null;
-  }
-}
-
-async function deleteCopy(key: string) {
-  if (!hasCaches()) return;
-  try {
-    await (await caches.open(CACHE)).delete(key);
-  } catch {
-    /* nothing to delete */
-  }
-}
 
 export interface MyRoutesList {
   routes: MyRouteSummary[];
@@ -86,11 +59,4 @@ export async function loadMyRoute(id: string): Promise<LoadedRoute> {
 }
 
 /** Deletes every personal-route copy on this device (sign-out, account deletion). */
-export async function clearMyRoutesCopies(): Promise<void> {
-  if (!hasCaches()) return;
-  try {
-    await caches.delete(CACHE);
-  } catch {
-    /* nothing to delete */
-  }
-}
+export const clearMyRoutesCopies = (): Promise<void> => copies.clear();

@@ -16,7 +16,7 @@ import { clockTime, dayLabel, degrees, hourLabel, runTimeLabel } from './format'
 import advisoriesFile from '../data/advisories.json';
 import manifestFile from '../data/routes/manifest.json';
 import { lastCheckedText, NoticeList } from '../advisories/NoticeList';
-import { activeNotices, collectNotices, type NoticeFile } from '../advisories/notices';
+import { activeNotices, collectNotices, type Notice, type NoticeFile } from '../advisories/notices';
 import { ROUTE_NOTICES } from '../advisories/routeAdvisories';
 import type { RouteManifest } from '../nav/types';
 import { OutfitView } from './OutfitView';
@@ -25,7 +25,31 @@ import { useForecast } from './useForecast';
 import './dashboard.css';
 
 const advisories = advisoriesFile as NoticeFile;
-const routeNames = Object.fromEntries((manifestFile as unknown as RouteManifest).routes.map((r) => [r.id, r.name]));
+const builtInRouteNames = Object.fromEntries((manifestFile as unknown as RouteManifest).routes.map((r) => [r.id, r.name]));
+
+/**
+ * Route names and route advisories. Built into the app; with accounts, from the
+ * public library (spec step 3b) once its list is fetched or saved on this device.
+ */
+function useRouteNotices(): { routeNames: Record<string, string>; routeNotices: Notice[] } {
+  const [fromLibrary, setFromLibrary] = useState<{ routeNames: Record<string, string>; routeNotices: Notice[] } | null>(null);
+  useEffect(() => {
+    if (!__ACCOUNTS__) return;
+    let cancelled = false;
+    void import('../sixk/publicLibrary').then(async (m) => {
+      const list = await m.loadPublicList();
+      if (cancelled || list.source === 'built-in') return;
+      setFromLibrary({
+        routeNames: Object.fromEntries(list.routes.map((r) => [r.id, r.name])),
+        routeNotices: m.publicRouteNotices(list.routes),
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  return fromLibrary ?? { routeNames: builtInRouteNames, routeNotices: ROUTE_NOTICES };
+}
 
 /** A saved forecast older than this gets an "may be out of date" warning. */
 const OLD_FORECAST_MS = 6 * 3_600_000;
@@ -73,7 +97,8 @@ export default function DashboardMode({ onSwitchMode }: Props) {
   const showAnother = anotherOpen ?? !runOutfit;
 
   // Central advisories and each route's own, merged the same way the route pages do.
-  const notices = activeNotices(collectNotices(advisories.notices, ROUTE_NOTICES), null, localDate(now));
+  const { routeNames, routeNotices } = useRouteNotices();
+  const notices = activeNotices(collectNotices(advisories.notices, routeNotices), null, localDate(now));
   const updatedAt = forecast?.fetchedAt ?? null;
   // Problems with the forecast go to the top; a fresh "Updated" line sits quietly at the bottom.
   const statusNeedsAttention =

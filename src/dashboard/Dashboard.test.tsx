@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import Root from '../Root';
 import fixture from '../weather/fixtures/gem-2026-11-04.json';
 import { parseGem } from '../weather/forecast';
@@ -12,7 +12,10 @@ vi.mock('virtual:pwa-register/react', () => ({
 const est = (day: number, hour: number, min = 0) => Date.UTC(2026, 10, day, hour + 5, min);
 const ok = () => new Response(JSON.stringify(fixture), { headers: { 'Content-Type': 'application/json' } });
 
-let fetchMock: ReturnType<typeof vi.fn>;
+/** Requests to other sites (the weather); our own /api goes to apiMock instead. */
+let fetchMock: Mock<(input: unknown, init?: RequestInit) => Promise<Response>>;
+/** The app's own server (/api, accounts builds): by default not set up, as on a fresh deployment. */
+let apiMock: Mock<(input: unknown, init?: RequestInit) => Promise<Response>>;
 
 function setOnline(online: boolean) {
   Object.defineProperty(navigator, 'onLine', { value: online, configurable: true });
@@ -37,7 +40,10 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(est(4, 9, 12));
   fetchMock = vi.fn(async () => ok());
-  vi.stubGlobal('fetch', fetchMock);
+  apiMock = vi.fn(async () => new Response('{}', { status: 503 }));
+  vi.stubGlobal('fetch', (input: unknown, init?: RequestInit) =>
+    String(input).startsWith('/api/') ? apiMock(input, init) : fetchMock(input, init),
+  );
   setOnline(true);
 });
 
@@ -48,6 +54,30 @@ afterEach(() => {
 });
 
 describe('Stooopid Sunday Dashboard', () => {
+  it('with accounts, shows route advisories from the public library, named as it names them', async () => {
+    apiMock.mockImplementation(async (path) =>
+      String(path) === '/api/public/routes'
+        ? Response.json({
+            routes: [
+              {
+                id: 'pi-day',
+                name: 'Pi Day (library name)',
+                kind: 'loop',
+                stats: { distanceM: 4611, gainM: 25, lossM: 26, minEleM: 22, maxEleM: 41 },
+                outline: 'M0 0L1 1',
+                verification: 'unverified',
+                advisories: [{ text: 'Sidewalk closed on Rue Clark.' }],
+              },
+            ],
+          })
+        : new Response('{}', { status: 404 }),
+    );
+    await openDashboard();
+    expect(await screen.findByText(/Sidewalk closed on Rue Clark/)).toBeTruthy();
+    expect(screen.getByText(/Pi Day \(library name\)/)).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledTimes(1); // still only the weather goes to another site
+  });
+
   it('is the first choice in the mode picker', () => {
     render(<Root />);
     expect(document.querySelector('.mode-card__name')?.textContent).toBe('Stooopid Sunday Dashboard');

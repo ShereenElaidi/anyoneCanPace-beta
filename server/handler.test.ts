@@ -566,6 +566,7 @@ describe('public library', () => {
     expect(list.map((r) => r.id).sort()).toEqual(routes.map((r) => r.data.id).sort());
     const piDay = list.find((r) => r.id === 'pi-day')!;
     expect(piDay).toMatchObject({ name: 'Pi Day', status: 'live', ownerIsAdmin: true, owner: { username: 'shereen', displayName: 'Shereen' } });
+    expect(piDay.advisories).toEqual(routes.find((r) => r.data.id === 'pi-day')!.data.advisories); // for the dashboard
 
     const sample = routes.find((r) => r.data.id === 'sample-loop')!;
     const opened = (await (await browser().get('/api/public/routes/sample-loop')).json()) as Record<string, any>;
