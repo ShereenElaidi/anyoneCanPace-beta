@@ -89,7 +89,7 @@ export const SCENARIOS: Scenario[] = [
   { id: 'A6', season: 'winter', name: '−10 °C, dry, 30 km/h', input: wx(-10, { wind: 30 }), expected: WINTER },
   { id: 'A7', season: 'winter', name: '0 °C, wet snow, windy', input: wx(0, { precip: 'wet snow', wind: 30 }), expected: WET_COLD },
   { id: 'A8', season: 'winter', name: '−20 °C, dry, 15 km/h', input: wx(-20, { wind: 15 }), expected: WINTER },
-  { id: 'A9', season: 'spring', name: '7 °C, dry, calm', input: wx(7), expected: ['long-sleeve', 'shorts'] },
+  { id: 'A9', season: 'spring', name: '7 °C, dry, calm', input: wx(7), expected: ['long-sleeve', 'shorts', 'light-gloves'] },
   { id: 'A10', season: 'fall', name: '2 °C, dry, calm', input: wx(2), expected: ['long-sleeve', 'tights', 'light-gloves'] },
   { id: 'A11', season: 'winter', name: '−3 °C, dry, calm', input: wx(-3), expected: COLD_TOP },
   { id: 'A12', season: 'spring', name: '15 °C, dry, 35 km/h', input: wx(15, { wind: 35 }), expected: ['tee', 'shorts'] },
