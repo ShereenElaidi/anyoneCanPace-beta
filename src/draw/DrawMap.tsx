@@ -5,21 +5,20 @@
  * in the middle of that leg.
  */
 import { useEffect, useRef, useState, type MutableRefObject } from 'react';
-import { addProtocol, Map as MapLibreMap, Marker, setWorkerUrl, type GeoJSONSource } from 'maplibre-gl';
+import { Map as MapLibreMap, Marker, setWorkerUrl, type GeoJSONSource } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import { FetchSource, PMTiles, Protocol } from 'pmtiles';
 import type { LatLon } from '../nav/geo';
 import { BRAND, buildStyle } from '../sixk/map/mapStyle';
-import { mapUrl } from '../sixk/map/offlineMap';
 import type { Leg, Waypoint } from './drawing';
 
 setWorkerUrl(workerUrl);
-let protocol: Protocol | null = null;
 
 type Box = [number, number, number, number];
 
 interface Props {
+  /** The street map for the style (pmtilesProtocol.ts registerMapFile). */
+  basemap: string;
   area: Box;
   start: LatLon;
   points: Waypoint[];
@@ -75,7 +74,7 @@ function legsGeoJson(legs: Leg[]) {
 }
 
 export default function DrawMap(props: Props) {
-  const { area, start, points, legs, selected, loop, centerRef } = props;
+  const { basemap, area, start, points, legs, selected, loop, centerRef } = props;
   const box = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const markers = useRef<Marker[]>([]);
@@ -87,19 +86,22 @@ export default function DrawMap(props: Props) {
 
   useEffect(() => {
     if (!box.current) return;
-    if (!protocol) {
-      protocol = new Protocol();
-      addProtocol('pmtiles', protocol.tile);
-    }
-    protocol.add(new PMTiles(new FetchSource(mapUrl())));
     const glyphs = `${location.origin}${import.meta.env.BASE_URL}maps/fonts/{fontstack}/{range}.pbf`;
     let map: MapLibreMap;
     try {
       map = new MapLibreMap({
         container: box.current,
-        style: buildStyle(`pmtiles://${mapUrl()}`, glyphs),
-        center: [start.lon, start.lat],
-        zoom: 15,
+        style: buildStyle(basemap, glyphs),
+        // A drawing carried on from before opens showing all of it; a new one at the start.
+        ...(points.length > 1
+          ? {
+              bounds: [
+                [Math.min(...points.map((p) => p.lon)), Math.min(...points.map((p) => p.lat))],
+                [Math.max(...points.map((p) => p.lon)), Math.max(...points.map((p) => p.lat))],
+              ] as [[number, number], [number, number]],
+              fitBoundsOptions: { padding: 60, maxZoom: 16 },
+            }
+          : { center: [start.lon, start.lat] as [number, number], zoom: 15 }),
         minZoom: 11,
         maxZoom: 19,
         maxBounds: [
@@ -173,7 +175,7 @@ export default function DrawMap(props: Props) {
       mapRef.current = null;
       setReady(false);
     };
-    // The map is made once; the start only sets where it first opens.
+    // The map is made once; the start and the points only set where it first opens.
   }, []);
 
   useEffect(() => {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import { draftStore } from '../myRoutes/drafts';
 import { clearMyRoutesCopies } from '../myRoutes/load';
 import { clearRouteMaps } from '../sixk/map/routeTiles';
+import { clearDrawing } from '../draw/savedDrawing';
 import { UpdateBanner } from '../components/UpdateBanner';
 import {
   ApiError,
@@ -569,6 +570,7 @@ function SignOutButton({ label = 'SIGN OUT' }: { label?: string }) {
           signOut()
             // Unsaved routes stay on a device only while its person is signed in.
             .then(async ({ logoutUrl }) => {
+              clearDrawing();
               await Promise.all([draftStore().clear(), clearMyRoutesCopies(), clearRouteMaps()]);
               location.assign(logoutUrl);
             })
@@ -610,7 +612,8 @@ function DeleteSection({ username }: { username: string }) {
           confirm.tap(() =>
             deleteAccount(typed)
               .then(async ({ logoutUrl }) => {
-                await Promise.all([draftStore().clear(), clearMyRoutesCopies(), clearRouteMaps()]);
+                clearDrawing();
+              await Promise.all([draftStore().clear(), clearMyRoutesCopies(), clearRouteMaps()]);
                 location.assign(logoutUrl);
               })
               .catch((err) => setError(errorText(err))),

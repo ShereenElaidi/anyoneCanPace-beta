@@ -4,6 +4,7 @@ import piDayGpx from '../../routes/onthegomap-4.7-km-route.gpx?raw';
 import AddRoute from './AddRoute';
 import { trimPoints } from './build';
 import { draftStore } from './drafts';
+import { loadDrawing, saveDrawing } from '../draw/savedDrawing';
 
 // The map needs WebGL; the turn list around it is what's tested here.
 vi.mock('../dev/routeEditor/EditorMap', () => ({ default: () => <div>map</div> }));
@@ -59,6 +60,7 @@ function mockServer() {
 afterEach(async () => {
   vi.unstubAllGlobals();
   await draftStore().clear();
+  localStorage.clear();
 });
 
 describe('adding a route', () => {
@@ -172,12 +174,16 @@ describe('trimming', () => {
 
   it('a drawn route goes through the same build and turn check as a file', async () => {
     const saved = mockServer();
+    // A drawing left half-done earlier, kept on the device.
+    saveDrawing({ points: [{ lat: 45.5, lon: -73.6, follow: true }], name: 'Drawn loop', target: 0, follow: true });
     render(<AddRoute onDone={() => {}} />);
-    fireEvent.click(screen.getByRole('button', { name: 'DRAW ON THE MAP' }));
+    fireEvent.click(screen.getByRole('button', { name: 'CONTINUE YOUR DRAWING' }));
     expect(await screen.findByText('drawing screen')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'FINISH DRAWING' }));
 
     expect(await screen.findByText(/turns found/, {}, { timeout: 5000 })).toBeTruthy();
+    // Built into a draft: the drawing itself is no longer kept, so the next one starts fresh.
+    expect(loadDrawing()).toBeNull();
     // Drawn, not recorded: no GPS-wobble warning, nothing removed, nothing trimmed.
     expect(screen.queryByText(/GPS wobble/)).toBeNull();
     expect(screen.queryByText(/Removed from the file/)).toBeNull();
@@ -191,10 +197,12 @@ describe('trimming', () => {
 
   it('a drawing whose build fails stays on screen, with the reason', async () => {
     mockServer();
+    saveDrawing({ points: [{ lat: 45.5, lon: -73.6, follow: true }], name: 'Too short', target: 0, follow: true });
     render(<AddRoute onDone={() => {}} />);
-    fireEvent.click(screen.getByRole('button', { name: 'DRAW ON THE MAP' }));
+    fireEvent.click(screen.getByRole('button', { name: 'CONTINUE YOUR DRAWING' }));
     fireEvent.click(await screen.findByRole('button', { name: 'FINISH TOO SHORT' }));
     expect(await screen.findByText(/draw error: /)).toBeTruthy();
+    expect(loadDrawing()?.name).toBe('Too short'); // a failed build keeps the drawing
     expect(screen.getByText('drawing screen')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'LEAVE DRAWING' }));
     expect(screen.getByLabelText('GPX file')).toBeTruthy();

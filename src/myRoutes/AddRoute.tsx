@@ -14,6 +14,7 @@ import type { Turn } from '../nav/types';
 import { validateDescription } from '../sixk/describe';
 import { buildDraft, TRIM_CHOICES, uploadBody, type BuildStep, type Draft } from './build';
 import { draftStore } from './drafts';
+import { clearDrawing, loadDrawing } from '../draw/savedDrawing';
 import { DetailsFields } from './DetailsFields';
 import { insideMapArea, ROUTE_MAPS } from '../sixk/map/routeTiles';
 import '../dev/routeEditor/editor.css';
@@ -88,6 +89,8 @@ export default function AddRoute({ draft: resumed = null, canPublish = false, on
     try {
       const built = await buildDraft(text, name, postApi, { trim, onStep: (step, done, total) => setProgress(progressText(step, done, total)) });
       await draftStore().put(built);
+      // The drawing is now a draft (kept on the device the same way): start the next one fresh.
+      if (source === 'draw') clearDrawing();
       setDraft(built);
       setStage('turns');
     } catch (err) {
@@ -120,7 +123,7 @@ export default function AddRoute({ draft: resumed = null, canPublish = false, on
         <>
           <div className="add-route__methods">
             <button type="button" className="btn btn--block" onClick={() => setStage('draw')}>
-              DRAW ON THE MAP
+              {loadDrawing()?.points.length ? 'CONTINUE YOUR DRAWING' : 'DRAW ON THE MAP'}
             </button>
             <p className="acct-small">Click from point to point and the route follows the streets. Works inside the app’s map area. Or upload a GPX:</p>
           </div>

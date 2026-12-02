@@ -4,7 +4,6 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import {
-  addProtocol,
   Map as MapLibreMap,
   Marker,
   setWorkerUrl,
@@ -12,7 +11,8 @@ import {
 } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import { FetchSource, PMTiles, Protocol, type RangeResponse, type Source } from 'pmtiles';
+import { FetchSource, PMTiles } from 'pmtiles';
+import { BlobSource, pmtilesProtocol } from './pmtilesProtocol';
 import { boundsCentredOn, FOLLOW_MAX_ZOOM, offRouteZoom } from './camera';
 import duckImg from '../../assets/duck-runner.webp';
 import lostDuckImg from '../../assets/duck-runner-lost.webp';
@@ -26,34 +26,12 @@ import { routeTilesBasemap } from './tilesProtocol';
 
 setWorkerUrl(workerUrl);
 
-let protocol: Protocol | null = null;
-
-/** Reads byte ranges from the copy of the map saved in Cache Storage. */
-class BlobSource implements Source {
-  private readonly blob: Blob;
-  private readonly key: string;
-  constructor(blob: Blob, key: string) {
-    this.blob = blob;
-    this.key = key;
-  }
-  getKey() {
-    return this.key;
-  }
-  async getBytes(offset: number, length: number): Promise<RangeResponse> {
-    return { data: await this.blob.slice(offset, offset + length).arrayBuffer() };
-  }
-}
-
 async function basemapUrl(): Promise<{ url: string | { tiles: string; maxzoom: number }; offline: boolean }> {
   // Per-route maps: tiles from the route's saved area, else the server (the route page shows the saved state).
   if (ROUTE_MAPS) return { url: routeTilesBasemap(), offline: true };
-  if (!protocol) {
-    protocol = new Protocol();
-    addProtocol('pmtiles', protocol.tile);
-  }
   const key = mapUrl();
   const saved = await readSavedMap();
-  protocol.add(new PMTiles(saved ? new BlobSource(saved, key) : new FetchSource(key)));
+  pmtilesProtocol().add(new PMTiles(saved ? new BlobSource(saved, key) : new FetchSource(key)));
   return { url: `pmtiles://${key}`, offline: !!saved };
 }
 

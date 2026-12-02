@@ -5,22 +5,20 @@
  * the dev server (no offline copy). Dev only.
  */
 import { useEffect, useRef, useState } from 'react';
-import { addProtocol, Map as MapLibreMap, Marker, setWorkerUrl } from 'maplibre-gl';
+import { Map as MapLibreMap, Marker, setWorkerUrl } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import { FetchSource, PMTiles, Protocol } from 'pmtiles';
 import type { LatLon } from '../../nav/geo';
 import { pointAt, type PreparedRoute } from '../../nav/route';
 import type { TrackFeature, Turn } from '../../nav/types';
 import { BRAND, buildStyle } from '../../sixk/map/mapStyle';
-import { mapUrl } from '../../sixk/map/offlineMap';
+import { montrealMapFile, registerMapFile } from '../../sixk/map/pmtilesProtocol';
 import { ROUTE_MAPS } from '../../sixk/map/routeTiles';
 import { routeTilesBasemap } from '../../sixk/map/tilesProtocol';
 import type { ClickOption } from './turnEdit';
 import type { ReviewTurn } from './types';
 
 setWorkerUrl(workerUrl);
-let protocol: Protocol | null = null;
 
 interface Props {
   track: TrackFeature;
@@ -57,22 +55,30 @@ export default function EditorMap({ track, bbox, route, turns, selected, suggest
   const trackRef = useRef({ track, bbox });
   trackRef.current = { track, bbox };
 
+  // The street map: per-route tiles, or the Montréal file (the saved copy, or downloaded whole:
+  // Cloudflare Pages doesn't answer the range requests reading it from the server would need).
+  const [basemap, setBasemap] = useState<Parameters<typeof buildStyle>[0] | null>(() => (ROUTE_MAPS ? routeTilesBasemap() : null));
   useEffect(() => {
-    if (!box.current) return;
+    if (ROUTE_MAPS) return;
+    let cancelled = false;
+    montrealMapFile().then(
+      (file) => !cancelled && setBasemap(registerMapFile(file)),
+      (err: unknown) => !cancelled && setFailed(err instanceof Error ? err.message : String(err)),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!box.current || !basemap) return;
     const { track, bbox } = trackRef.current;
-    if (!ROUTE_MAPS) {
-      if (!protocol) {
-        protocol = new Protocol();
-        addProtocol('pmtiles', protocol.tile);
-      }
-      protocol.add(new PMTiles(new FetchSource(mapUrl())));
-    }
     const glyphs = `${location.origin}${import.meta.env.BASE_URL}maps/fonts/{fontstack}/{range}.pbf`;
     let map: MapLibreMap;
     try {
       map = new MapLibreMap({
         container: box.current,
-        style: buildStyle(ROUTE_MAPS ? routeTilesBasemap() : `pmtiles://${mapUrl()}`, glyphs),
+        style: buildStyle(basemap, glyphs),
         bounds: bbox,
         fitBoundsOptions: { padding: 30 },
         maxZoom: 19,
@@ -113,7 +119,7 @@ export default function EditorMap({ track, bbox, route, turns, selected, suggest
       mapRef.current = null;
       setReady(false);
     };
-  }, [geometryKey]);
+  }, [geometryKey, basemap]);
 
   // Turn markers, suggestions and pending click points.
   useEffect(() => {
@@ -149,5 +155,9 @@ export default function EditorMap({ track, bbox, route, turns, selected, suggest
   }, [ready, selected]);
 
   if (failed) return <p className="re-problem">The map didn’t load ({failed}). You can still edit the turns below.</p>;
-  return <div ref={box} className="re-map" role="region" aria-label="Map of the route: click the route to add a turn" />;
+  return (
+    <div ref={box} className={`re-map${basemap ? '' : ' re-map--loading'}`} role="region" aria-label="Map of the route: click the route to add a turn">
+      {!basemap && <p role="status">Loading the street map…</p>}
+    </div>
+  );
 }

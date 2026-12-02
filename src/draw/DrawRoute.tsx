@@ -10,6 +10,7 @@
  * a crosshair with ADD POINT HERE helps place points exactly.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, lazy, Suspense } from 'react';
+import { createPortal } from 'react-dom';
 import event from '../data/event.json';
 import type { LatLon } from '../nav/geo';
 import { distanceM } from '../nav/geo';
@@ -41,6 +42,8 @@ import {
   type Waypoint,
 } from './drawing';
 import { loadRouter } from './loadGraph';
+import { MAP_SIZE_HINT_MB, useOfflineMap } from '../sixk/map/offlineMap';
+import { loadDrawing, saveDrawing, clearDrawing } from './savedDrawing';
 import type { Router } from './router';
 import './draw.css';
 
@@ -78,15 +81,37 @@ export default function DrawRoute({ onDrawn, onCancel, busy = null, error = null
     };
   }, [attempt]);
 
-  const [history, setHistory] = useState<History<Waypoint[]>>(() => historyOf([]));
+  // The street map: the copy saved on this device (the Route Library's offline map), downloaded once if
+  // there's none. Loaded with MapLibre, so only once this screen is open.
+  const [basemap, setBasemap] = useState<string | null>(null);
+  const mapStatus = useOfflineMap();
+  useEffect(() => {
+    let cancelled = false;
+    import('../sixk/map/pmtilesProtocol')
+      .then(async (m) => m.registerMapFile(await m.montrealMapFile()))
+      .then(
+        (url) => !cancelled && setBasemap(url),
+        (err: unknown) => !cancelled && setLoadError(err instanceof Error ? err.message : 'The street map didn’t load.'),
+      );
+    return () => {
+      cancelled = true;
+    };
+  }, [attempt]);
+
+  // Carry on with the drawing kept on this device, if there is one.
+  const [saved] = useState(loadDrawing);
+  const [history, setHistory] = useState<History<Waypoint[]>>(() => historyOf(saved?.points ?? []));
   const points = history.present;
   const change = useCallback((next: Waypoint[]) => setHistory((h) => commit(h, next)), []);
-  const [follow, setFollow] = useState(true);
+  const [follow, setFollow] = useState(saved?.follow ?? true);
   const [selected, setSelected] = useState<number | null>(null);
-  const [note, setNote] = useState<string | null>(null);
-  const [name, setName] = useState('');
-  const [target, setTarget] = useState(0);
-  const [confirm, setConfirm] = useState<'clear' | 'cancel' | null>(null);
+  const [note, setNote] = useState<string | null>(saved?.points.length ? 'Picked up your drawing where you left it.' : null);
+  const [name, setName] = useState(saved?.name ?? '');
+  const [target, setTarget] = useState(saved?.target ?? 0);
+  const [confirm, setConfirm] = useState<'clear' | null>(null);
+
+  // Keep the drawing on the device after every change, so leaving never loses it.
+  useEffect(() => saveDrawing({ points, name, target, follow }), [points, name, target, follow]);
   const [phone] = useState(coarsePointer);
   const pace = useMemo(() => loadRoutePace(nearestPace) ?? PACE_DEFAULT, []);
   const centerRef = useRef<(() => LatLon) | null>(null);
@@ -198,21 +223,16 @@ export default function DrawRoute({ onDrawn, onCancel, busy = null, error = null
   const targetM = target * 1000;
   const time = estimateTime(total, pace);
 
-  return (
+  // On the page itself, so no screen around it can clip or shift a full-screen layer.
+  return createPortal(
     <div className="draw" role="dialog" aria-modal="true" aria-labelledby="draw-title">
       <header className="draw__bar">
         <h2 id="draw-title" className="draw__title">
           Draw a route
         </h2>
-        <button
-          type="button"
-          className={`btn btn--secondary btn--small${confirm === 'cancel' ? ' is-confirming' : ''}`}
-          onClick={() => {
-            if (points.length < 2 || confirm === 'cancel') return onCancel();
-            setConfirm('cancel');
-          }}
-        >
-          {confirm === 'cancel' ? 'DISCARD DRAWING?' : 'CANCEL'}
+        {/* The drawing is kept on the device: closing loses nothing (CLEAR discards it). */}
+        <button type="button" className="btn btn--secondary btn--small" onClick={onCancel}>
+          CLOSE
         </button>
       </header>
 
@@ -225,13 +245,20 @@ export default function DrawRoute({ onDrawn, onCancel, busy = null, error = null
                 TRY AGAIN
               </button>
             </div>
-          ) : !router ? (
+          ) : !router || !basemap ? (
             <p className="draw__status" role="status">
-              Loading the street network (about 1.6 MB)…
+              {!basemap && mapStatus.state === 'saving'
+                ? `Downloading the street map (${MAP_SIZE_HINT_MB} MB, once: it’s kept for offline use)${
+                    mapStatus.fraction !== null ? ` ${Math.round(mapStatus.fraction * 100)} %` : ''
+                  }…`
+                : !basemap
+                  ? 'Loading the street map…'
+                  : 'Loading the street network (about 1.6 MB)…'}
             </p>
           ) : (
             <Suspense fallback={<p className="draw__status">Loading the map…</p>}>
               <DrawMap
+                basemap={basemap}
                 area={router.graph.bbox}
                 start={points[0] ?? event.place}
                 points={points}
@@ -334,6 +361,7 @@ export default function DrawRoute({ onDrawn, onCancel, busy = null, error = null
               onClick={() => {
                 if (confirm !== 'clear') return setConfirm('clear');
                 change([]);
+                clearDrawing();
                 setSelected(null);
                 setConfirm(null);
               }}
@@ -390,9 +418,13 @@ export default function DrawRoute({ onDrawn, onCancel, busy = null, error = null
           <button type="button" className="btn btn--small" disabled={tooShort} onClick={download}>
             DOWNLOAD GPX
           </button>
-          <p className="draw__credit">Streets and paths © OpenStreetMap contributors. Routes are found on this device.</p>
+          <p className="draw__credit">
+            Your drawing is kept on this device until you build it, clear it or sign out. Streets and paths © OpenStreetMap contributors.
+            Routes are found on this device.
+          </p>
         </aside>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
