@@ -15,10 +15,10 @@ import {
   passwordResetLink,
 } from './auth0.ts';
 import { hmac, newRecoveryCode, normalizeRecoveryCode, randomToken, sameString, sha256 } from './crypto.ts';
-import { accountsDb, type AccountsDb, type SessionRow, type UserRow } from './db.ts';
+import { accountsDb, type AccountsDb, type PublicRouteListRow, type SessionRow, type UserRow } from './db.ts';
 import type { Env } from './types.ts';
 import { elevationRequest, lookupElevation, lookupStreets, streetsQuery } from './lookups.ts';
-import { editPersonalRoute, montrealDate, prepareUpload, summaryOf } from './routes.ts';
+import { editPersonalRoute, montrealDate, prepareBuiltIn, prepareUpload, summaryOf } from './routes.ts';
 import { DEFAULT_MAP_OBJECT, serveTile } from './mapTiles.ts';
 import type { RouteData, TrackFeature } from '../src/nav/types.ts';
 import {
@@ -137,14 +137,32 @@ async function currentSession(request: Request, db: AccountsDb, now: number): Pr
 
 const clearSessionCookie = (request: Request) => cookie(request, SESSION_COOKIE, '', { path: '/', maxAgeS: 0 });
 
+/** The one admin is the Auth0 account in the server setting, never a database role (spec §1). */
+const isAdminUser = (user: UserRow, env: Env) => !!env.ADMIN_AUTH0_ID && user.auth0_id === env.ADMIN_AUTH0_ID;
+
 function publicUser(user: UserRow, env: Env) {
   return {
     username: user.username,
     displayName: user.display_name,
     role: user.role,
-    isAdmin: !!env.ADMIN_AUTH0_ID && user.auth0_id === env.ADMIN_AUTH0_ID,
+    isAdmin: isAdminUser(user, env),
   };
 }
+
+/**
+ * Admin changes need a sign-in in the last 10 minutes (spec §1, approved
+ * 2026-12-02). Each sign-in makes a new session, so its age is the time since
+ * the admin last went through Auth0.
+ */
+export const ADMIN_SIGN_IN_MS = 10 * 60 * 1000;
+const signedInRecently = (session: SessionRow, now: number) => now - session.created_at <= ADMIN_SIGN_IN_MS;
+
+/** Who added a public route, as the library shows it; null once their account is gone ("former pacer"). */
+const ownerOf = (row: PublicRouteListRow) =>
+  row.username && row.display_name ? { username: row.username, displayName: row.display_name } : null;
+
+/** Built-in routes sent in one import: the app has a handful; this only bounds the request. */
+export const MAX_IMPORT_ROUTES = 50;
 
 /** Counts this use and says whether it's still within the day's limit (keys are hashed, rows kept a day). */
 async function underDailyLimit(db: AccountsDb, env: Env, kind: string, userId: string, limit: number, now: number): Promise<boolean> {
@@ -152,6 +170,14 @@ async function underDailyLimit(db: AccountsDb, env: Env, kind: string, userId: s
   if ((await db.countAttempts(kind, key, now)) >= limit) return false;
   await db.addAttempt(kind, key, now);
   return true;
+}
+
+/** Who is looking at the public library, if signed in with a finished, enabled account. */
+async function publicViewer(request: Request, db: AccountsDb, env: Env, now: number) {
+  const current = await currentSession(request, db, now);
+  const user = current?.user;
+  if (!user || user.disabled_at) return null;
+  return { userId: user.id, isAdmin: isAdminUser(user, env) };
 }
 
 // ---------- the API ----------
@@ -265,8 +291,42 @@ export async function handle(request: Request, env: Env, now = Date.now()): Prom
       return json({ available: !taken, reason: taken ? 'That username is taken.' : null });
     }
 
+    // ----- public library: anyone can read live routes (spec §2, §8) -----
+    if (path === '/api/public/routes' && method === 'GET') {
+      const viewer = await publicViewer(request, db, env, now);
+      const rows = await db.listPublicRoutes(viewer);
+      return json({
+        routes: rows.map((r) => ({
+          ...JSON.parse(r.summary),
+          status: r.status,
+          owner: ownerOf(r),
+          ownerIsAdmin: r.owner_is_admin === 1,
+          updatedAt: r.updated_at,
+        })),
+      });
+    }
+
+    const publicMatch = /^\/api\/public\/routes\/([^/]+)$/.exec(path);
+    if (publicMatch && method === 'GET') {
+      const row = await db.publicRoute(decodeURIComponent(publicMatch[1]));
+      const viewer = row && row.status !== 'live' ? await publicViewer(request, db, env, now) : null;
+      // A withdrawn route is "not found" unless it's yours or you're the admin (spec §9).
+      const visible = row && (row.status === 'live' || viewer?.isAdmin || (row.owner_id !== null && row.owner_id === viewer?.userId));
+      if (!row || !visible) return problem(404, 'not-found', 'Not found.');
+      return json({
+        data: JSON.parse(row.data),
+        track: JSON.parse(row.track),
+        status: row.status,
+        owner: ownerOf(row),
+        ownerIsAdmin: row.owner_is_admin === 1,
+        updatedAt: row.updated_at,
+      });
+    }
+
     // ----- everything below needs a session -----
-    if (!path.startsWith('/api/me') && !path.startsWith('/api/lookup/')) return problem(404, 'not-found', 'Not found.');
+    if (!path.startsWith('/api/me') && !path.startsWith('/api/lookup/') && !path.startsWith('/api/admin/')) {
+      return problem(404, 'not-found', 'Not found.');
+    }
     const current = await currentSession(request, db, now);
 
     if (path === '/api/me' && method === 'GET') {
@@ -360,8 +420,50 @@ export async function handle(request: Request, env: Env, now = Date.now()): Prom
       });
     }
 
+    // ----- admin only -----
+    const isAdmin = isAdminUser(user, env);
+    if (path.startsWith('/api/admin/')) {
+      // Anyone else: "not found", so the admin endpoints don't announce themselves.
+      if (!isAdmin) return problem(404, 'not-found', 'Not found.');
+      if (method !== 'GET' && !signedInRecently(current.session, now)) {
+        return problem(403, 'sign-in-again', 'For admin changes, sign out and sign in again (it’s been more than 10 minutes).');
+      }
+
+      if (path === '/api/admin/import-built-in-routes' && method === 'POST') {
+        const sent = (await readJson(request)).routes;
+        if (!Array.isArray(sent) || sent.length === 0 || sent.length > MAX_IMPORT_ROUTES) {
+          return problem(400, 'invalid', `Send 1 to ${MAX_IMPORT_ROUTES} routes.`);
+        }
+        const today = montrealDate(now);
+        const existing = await db.publicRouteIds();
+        const added: string[] = [];
+        const skipped: string[] = [];
+        const failed: { id: string | null; problems: string[] }[] = [];
+        const rows: Parameters<AccountsDb['importPublicRoutes']>[1] = [];
+        for (const item of sent) {
+          const result = prepareBuiltIn(item, today);
+          if (!result.ok) {
+            const id = (item as { data?: { id?: unknown } })?.data?.id;
+            failed.push({ id: typeof id === 'string' ? id.slice(0, 60) : null, problems: result.errors.slice(0, 10) });
+            continue;
+          }
+          const { data, track, summary } = result.route;
+          // Already in the library (an earlier import, or edited since): left exactly as it is.
+          if (existing.has(data.id) || added.includes(data.id)) {
+            skipped.push(data.id);
+            continue;
+          }
+          added.push(data.id);
+          rows.push({ id: data.id, summary: JSON.stringify(summary), data: JSON.stringify(data), track: JSON.stringify(track), changeId: randomToken(12) });
+        }
+        await db.importPublicRoutes(user.id, rows, now);
+        return json({ added, skipped, failed });
+      }
+
+      return problem(404, 'not-found', 'Not found.');
+    }
+
     // ----- personal routes: only ever the signed-in person's own -----
-    const isAdmin = !!env.ADMIN_AUTH0_ID && user.auth0_id === env.ADMIN_AUTH0_ID;
     if (path === '/api/me/routes' && method === 'GET') {
       const rows = await db.listPersonalRoutes(user.id);
       return json({ routes: rows.map((r) => ({ ...JSON.parse(r.summary), updatedAt: r.updated_at })) });

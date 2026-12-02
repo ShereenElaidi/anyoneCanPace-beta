@@ -530,3 +530,134 @@ describe('lookups for building a route', () => {
     expect((await b.post('/api/lookup/streets', { box })).status).toBe(429);
   });
 });
+
+// ---------- public library (step 3a) ----------
+
+import { readdirSync } from 'node:fs';
+import { ADMIN_SIGN_IN_MS } from './handler.ts';
+
+/** Every built-in route as the admin's app sends it: its data and track files. */
+const builtIns = () =>
+  readdirSync(join(ROOT, 'src/data/routes'))
+    .filter((f) => f.endsWith('.json') && f !== 'manifest.json')
+    .map((f) => {
+      const data = JSON.parse(readFileSync(join(ROOT, 'src/data/routes', f), 'utf8'));
+      return { data, track: JSON.parse(readFileSync(join(ROOT, 'src/data/routes', data.track), 'utf8')) };
+    });
+
+async function importAll(b: ReturnType<typeof browser>, routes: unknown[] = builtIns(), opts?: { now?: number }) {
+  const res = await b.post('/api/admin/import-built-in-routes', { routes }, opts);
+  return { res, body: (await res.json()) as Record<string, any> };
+}
+
+const listPublic = async (b: ReturnType<typeof browser>) =>
+  ((await (await b.get('/api/public/routes')).json()) as { routes: Record<string, any>[] }).routes;
+
+describe('public library', () => {
+  it('the admin imports every built-in route, keeping its id and review; anyone can read them', async () => {
+    const { b: admin } = await signedUp('auth0|admin', 'shereen', 'Shereen');
+    const routes = builtIns();
+    const { res, body } = await importAll(admin, routes);
+    expect(res.status).toBe(200);
+    expect(body.failed).toEqual([]);
+    expect([...body.added].sort()).toEqual(routes.map((r) => r.data.id).sort());
+
+    const list = await listPublic(browser()); // signed out
+    expect(list.map((r) => r.id).sort()).toEqual(routes.map((r) => r.data.id).sort());
+    const piDay = list.find((r) => r.id === 'pi-day')!;
+    expect(piDay).toMatchObject({ name: 'Pi Day', status: 'live', ownerIsAdmin: true, owner: { username: 'shereen', displayName: 'Shereen' } });
+
+    const sample = routes.find((r) => r.data.id === 'sample-loop')!;
+    const opened = (await (await browser().get('/api/public/routes/sample-loop')).json()) as Record<string, any>;
+    expect(opened.data.verification).toEqual(sample.data.verification); // reviewer and date kept
+    expect(opened.data.turns).toEqual(sample.data.turns);
+    expect(opened.track.geometry.coordinates).toEqual(sample.track.geometry.coordinates);
+
+    expect((await browser().get('/api/public/routes/no-such-route')).status).toBe(404);
+  });
+
+  it('importing again changes nothing', async () => {
+    const { b: admin } = await signedUp('auth0|admin', 'shereen');
+    await importAll(admin);
+    const first = (await (await browser().get('/api/public/routes/pi-day')).json()) as Record<string, any>;
+    const changed = builtIns().map((r) => (r.data.id === 'pi-day' ? { ...r, data: { ...r.data, name: 'Renamed' } } : r));
+    const { body } = await importAll(admin, changed);
+    expect(body.added).toEqual([]);
+    expect(body.skipped.length).toBe(changed.length);
+    const again = (await (await browser().get('/api/public/routes/pi-day')).json()) as Record<string, any>;
+    expect(again).toEqual(first);
+  });
+
+  it('only the admin can import: anyone else gets "not found", signed out gets "sign in"', async () => {
+    const { b: runner } = await signedUp('auth0|sam', 'sam_runs');
+    expect((await importAll(runner)).res.status).toBe(404);
+    expect((await importAll(browser())).res.status).toBe(401);
+    expect(await listPublic(browser())).toEqual([]);
+  });
+
+  it('the admin must have signed in within the last 10 minutes', async () => {
+    // Signed in (and set up) 11 minutes ago: still signed in, but too long ago for admin changes.
+    const earlier = Date.now() - ADMIN_SIGN_IN_MS - 60_000;
+    const admin = browser();
+    await admin.signIn('auth0|admin', { now: earlier });
+    await admin.post('/api/me/onboarding', { username: 'shereen', displayName: 'Shereen', age14: true }, { now: earlier });
+    expect((await admin.me()).user.isAdmin).toBe(true);
+    const stale = await importAll(admin);
+    expect(stale.res.status).toBe(403);
+    expect(stale.body.error).toBe('sign-in-again');
+    // Reading isn't a change: still fine.
+    expect((await admin.get('/api/public/routes')).status).toBe(200);
+    await admin.signIn('auth0|admin');
+    expect((await importAll(admin)).res.status).toBe(200);
+  });
+
+  it('checks each route like an upload; bad ones are reported, good ones still added', async () => {
+    const { b: admin } = await signedUp('auth0|admin', 'shereen');
+    const [good, ...rest] = builtIns();
+    const badId = { ...rest[0], data: { ...rest[0].data, id: '../Pi Day' } };
+    const fakeReview = { ...rest[1], data: { ...rest[1].data, verification: { status: 'field-verified' } } };
+    const extraField = { ...rest[2], data: { ...rest[2].data, secret: 'x' } };
+    const { body } = await importAll(admin, [good, badId, fakeReview, extraField]);
+    expect(body.added).toEqual([good.data.id]);
+    expect(body.failed).toHaveLength(3);
+    expect(body.failed[1].problems.join(' ')).toMatch(/reviewer/);
+    expect(body.failed[2].problems.join(' ')).toMatch(/unknown field "secret"/);
+    expect((await importAll(admin, [])).res.status).toBe(400);
+  });
+
+  it('a withdrawn route is hidden from everyone but its owner and the admin', async () => {
+    const { b: admin } = await signedUp('auth0|admin', 'shereen');
+    const { b: runner } = await signedUp('auth0|sam', 'sam_runs');
+    await importAll(admin);
+    // No withdraw endpoint until step 3d: set it in the database.
+    await env.DB.prepare("UPDATE public_routes SET status = 'withdrawn' WHERE id = 'pi-day'").run();
+
+    for (const b of [browser(), runner]) {
+      expect((await listPublic(b)).map((r) => r.id)).not.toContain('pi-day');
+      expect((await b.get('/api/public/routes/pi-day')).status).toBe(404);
+    }
+    expect((await listPublic(admin)).find((r) => r.id === 'pi-day')?.status).toBe('withdrawn');
+    expect((await admin.get('/api/public/routes/pi-day')).status).toBe(200);
+  });
+
+  it('personal routes never show in the public library', async () => {
+    const { b: admin } = await signedUp('auth0|admin', 'shereen');
+    await importAll(admin);
+    const { b: runner } = await signedUp('auth0|sam', 'sam_runs');
+    const { body } = await upload(runner);
+    const id = body.route.id as string;
+    for (const b of [browser(), runner, admin]) {
+      expect((await listPublic(b)).map((r) => r.id)).not.toContain(id);
+      expect((await b.get(`/api/public/routes/${id}`)).status).toBe(404);
+    }
+  });
+
+  it('a deleted account’s public routes stay, with no name ("former pacer")', async () => {
+    const { b: admin } = await signedUp('auth0|admin', 'shereen');
+    await importAll(admin);
+    expect((await admin.del('/api/me', { confirmUsername: 'shereen' })).status).toBe(200);
+    const list = await listPublic(browser());
+    expect(list.length).toBe(builtIns().length);
+    expect(list.every((r) => r.owner === null)).toBe(true);
+  });
+});

@@ -31,6 +31,23 @@ export interface SessionRow {
   expires_at: number;
 }
 
+export interface PublicRouteListRow {
+  id: string;
+  summary: string;
+  status: 'live' | 'withdrawn';
+  owner_id: string | null;
+  owner_is_admin: number;
+  updated_at: number;
+  /** From the owner's account; NULL for a former pacer. */
+  username: string | null;
+  display_name: string | null;
+}
+
+export interface PublicRouteRow extends PublicRouteListRow {
+  data: string;
+  track: string;
+}
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export function accountsDb(db: D1Database) {
@@ -86,6 +103,8 @@ export function accountsDb(db: D1Database) {
         db.prepare('DELETE FROM sessions WHERE auth0_id = ?').bind(user.auth0_id),
         // Also removed by ON DELETE CASCADE; explicit so it doesn't depend on foreign keys being on.
         db.prepare('DELETE FROM personal_routes WHERE owner_id = ?').bind(user.id),
+        // Public uploads stay, shown as "former pacer" (spec §2). Also ON DELETE SET NULL.
+        db.prepare('UPDATE public_routes SET owner_id = NULL WHERE owner_id = ?').bind(user.id),
         db.prepare('DELETE FROM users WHERE id = ?').bind(user.id),
         db
           .prepare('INSERT OR REPLACE INTO released_usernames (username, released_by, released_at) VALUES (?, ?, ?)')
@@ -162,6 +181,68 @@ export function accountsDb(db: D1Database) {
 
     deletePersonalRoute: (ownerId: string, id: string) =>
       db.prepare('DELETE FROM personal_routes WHERE id = ? AND owner_id = ?').bind(id, ownerId).run(),
+
+    // ---------- public routes ----------
+    /**
+     * The public library list: every live route, plus withdrawn ones only for
+     * those who may see them (their owner, or the admin). Never personal routes.
+     */
+    listPublicRoutes: (viewer: { userId: string; isAdmin: boolean } | null) =>
+      db
+        .prepare(
+          `SELECT p.id, p.summary, p.status, p.owner_id, p.owner_is_admin, p.updated_at, u.username, u.display_name
+           FROM public_routes p LEFT JOIN users u ON u.id = p.owner_id
+           WHERE p.status = 'live' OR ? = 1 OR (p.owner_id IS NOT NULL AND p.owner_id = ?)
+           ORDER BY p.id`,
+        )
+        .bind(viewer?.isAdmin ? 1 : 0, viewer?.userId ?? null)
+        .all<PublicRouteListRow>()
+        .then((r) => r.results),
+
+    publicRoute: (id: string) =>
+      db
+        .prepare(
+          `SELECT p.id, p.summary, p.data, p.track, p.status, p.owner_id, p.owner_is_admin, p.updated_at, u.username, u.display_name
+           FROM public_routes p LEFT JOIN users u ON u.id = p.owner_id WHERE p.id = ?`,
+        )
+        .bind(id)
+        .first<PublicRouteRow>(),
+
+    publicRouteIds: () =>
+      db
+        .prepare('SELECT id FROM public_routes')
+        .all<{ id: string }>()
+        .then((r) => new Set(r.results.map((x) => x.id))),
+
+    /** Adds routes owned by the admin, each with an "imported" change-log entry. Existing IDs are left alone. */
+    importPublicRoutes: (
+      adminId: string,
+      routes: { id: string; summary: string; data: string; track: string; changeId: string }[],
+      now: number,
+    ) =>
+      routes.length === 0
+        ? Promise.resolve([])
+        : db.batch(
+            routes.flatMap((r) => [
+              db
+                .prepare(
+                  `INSERT OR IGNORE INTO public_routes (id, owner_id, owner_is_admin, owner_can_edit, status, summary, data, track, gpx, created_at, updated_at)
+                   VALUES (?, ?, 1, 1, 'live', ?, ?, ?, NULL, ?, ?)`,
+                )
+                .bind(r.id, adminId, r.summary, r.data, r.track, now, now),
+              db
+                .prepare('INSERT INTO route_changes (id, route_id, actor_id, at, summary, before, after) VALUES (?, ?, ?, ?, ?, NULL, ?)')
+                .bind(r.changeId, r.id, adminId, now, 'Imported from the app’s built-in routes', r.data),
+            ]),
+          ),
+
+    /** A route's change log, newest first. */
+    routeChanges: (routeId: string) =>
+      db
+        .prepare('SELECT id, actor_id, at, summary FROM route_changes WHERE route_id = ? ORDER BY at DESC')
+        .bind(routeId)
+        .all<{ id: string; actor_id: string | null; at: number; summary: string }>()
+        .then((r) => r.results),
 
     // ---------- rate limits ----------
     async countAttempts(kind: string, key: string, now: number): Promise<number> {

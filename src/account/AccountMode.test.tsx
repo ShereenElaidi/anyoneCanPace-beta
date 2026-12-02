@@ -130,6 +130,41 @@ describe('account screen', () => {
   });
 });
 
+describe('admin: import built-in routes', () => {
+  const settingsApi = (me: unknown, onImport?: (body: any) => unknown): Handler => (method, path, body) => {
+    if (path === '/api/me') return { body: me };
+    if (path === '/api/me/sessions') return { body: { sessions: [] } };
+    if (path === '/api/me/routes') return { body: { routes: [] } };
+    if (path === '/api/admin/import-built-in-routes' && method === 'POST') return { body: onImport?.(body) };
+    return { status: 404, body: {} };
+  };
+
+  it('is not shown to anyone but the admin', async () => {
+    mockApi(settingsApi(ready));
+    render(<AccountMode onSwitchMode={() => {}} />);
+    await screen.findByText('@sam_runs');
+    expect(screen.queryByRole('button', { name: 'IMPORT BUILT-IN ROUTES' })).toBeNull();
+  });
+
+  it('sends every built-in route with its data and track, and says what was added', async () => {
+    const admin = { ...ready, user: { ...ready.user, isAdmin: true } };
+    const calls = mockApi(
+      settingsApi(admin, (body) => ({
+        added: body.routes.slice(1).map((r: any) => r.data.id),
+        skipped: [body.routes[0].data.id],
+        failed: [],
+      })),
+    );
+    const { manifest } = await import('../sixk/data');
+    render(<AccountMode onSwitchMode={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'IMPORT BUILT-IN ROUTES' }));
+    expect((await screen.findByText(/^Added \d/)).textContent).toMatch('Already there: 1.');
+    const sent = calls.find((c) => c.path === '/api/admin/import-built-in-routes')!.body as { routes: any[] };
+    expect(sent.routes.map((r) => r.data.id)).toEqual(manifest.routes.map((r) => r.id));
+    expect(sent.routes.every((r) => r.track.type === 'Feature')).toBe(true);
+  });
+});
+
 describe('account links and rules', () => {
   it('reads and removes ?account', () => {
     expect(accountReturn('?account')).toBe('');

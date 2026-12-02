@@ -84,11 +84,60 @@ export interface PreparedUpload {
  */
 export function prepareUpload(body: unknown, id: string, today: string): { ok: true; route: PreparedUpload } | { ok: false; errors: string[] } {
   if (!isObject(body)) return { ok: false, errors: ['the request must be a route'] };
-  const errors = [...gpxProblems(body.gpx), ...trackProblems(body.track)];
-  const d = body.data;
+  const gpxErrors = gpxProblems(body.gpx);
+  const checked = checkRoute(body.data, body.track, id, today);
+  if (gpxErrors.length || !checked.ok) return { ok: false, errors: [...gpxErrors, ...(checked.ok ? [] : checked.errors)] };
+  const data: RouteData = { ...checked.data, verification: { status: 'unverified' } };
+  return { ok: true, route: { data, track: checked.track, gpx: body.gpx as string, summary: summaryOf(data, checked.track.geometry.coordinates) } };
+}
+
+/** IDs of the built-in routes: lower-case words joined by hyphens (`pi-day`). */
+const BUILT_IN_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+function verificationProblems(v: unknown): string[] {
+  if (!isObject(v)) return ['verification must be an object'];
+  if (v.status === 'unverified') return Object.keys(v).length === 1 ? [] : ['an unverified route has no reviewer'];
+  if (v.status !== 'desk-reviewed' && v.status !== 'field-verified') return ['unknown verification status'];
+  const errors: string[] = [];
+  if (!isText(v.reviewer, 100) || !v.reviewer) errors.push('a reviewed route needs a reviewer');
+  if (typeof v.date !== 'string' || !DATE.test(v.date)) errors.push('a reviewed route needs a date (YYYY-MM-DD)');
+  if (v.notes !== undefined && !isText(v.notes, 300)) errors.push('verification notes must be at most 300 characters');
+  for (const k of Object.keys(v)) if (!['status', 'reviewer', 'date', 'notes'].includes(k)) errors.push(`unknown verification field "${k}"`);
+  return errors;
+}
+
+/**
+ * Checks one of the app's built-in routes for the public library (spec §2,
+ * step 3a). Unlike an upload it keeps its ID (so `?route=` links still work)
+ * and its review, and has no GPX (that stays in the repo).
+ */
+export function prepareBuiltIn(body: unknown, today: string): { ok: true; route: Omit<PreparedUpload, 'gpx'> } | { ok: false; errors: string[] } {
+  if (!isObject(body) || !isObject(body.data)) return { ok: false, errors: ['the request must be a route'] };
+  const id = body.data.id;
+  if (typeof id !== 'string' || id.length > 60 || !BUILT_IN_ID.test(id)) return { ok: false, errors: ['a built-in route needs its id'] };
+  const vErrors = verificationProblems(body.data.verification);
+  const checked = checkRoute(body.data, body.track, id, today);
+  if (vErrors.length || !checked.ok) return { ok: false, errors: [...vErrors, ...(checked.ok ? [] : checked.errors)] };
+  const data: RouteData = { ...checked.data, verification: body.data.verification as unknown as RouteVerification };
+  return { ok: true, route: { data, track: checked.track, summary: summaryOf(data, checked.track.geometry.coordinates) } };
+}
+
+/**
+ * The checks every stored route goes through: shape and types, the route
+ * editor's field rules, sizes, and that the track and the route agree. Sets
+ * the ID and track file name; the caller decides the verification.
+ */
+function checkRoute(
+  d: unknown,
+  rawTrack: unknown,
+  id: string,
+  today: string,
+): { ok: true; data: RouteData; track: TrackFeature } | { ok: false; errors: string[] } {
+  const errors = trackProblems(rawTrack);
   if (!isObject(d)) return { ok: false, errors: [...errors, 'data must be a route'] };
   if (errors.length) return { ok: false, errors };
-  const track = body.track as unknown as TrackFeature;
+  const track = rawTrack as unknown as TrackFeature;
   const coords = track.geometry.coordinates;
   const lengthM = track.properties.distancesM[track.properties.distancesM.length - 1];
 
@@ -137,14 +186,13 @@ export function prepareUpload(body: unknown, id: string, today: string): { ok: t
   }
   if (errors.length) return { ok: false, errors };
 
-  const verification: RouteVerification = { status: 'unverified' };
-  const data = { ...(d as unknown as RouteData), id, track: `${id}.geojson`, verification };
+  const data = { ...(d as unknown as RouteData), id, track: `${id}.geojson` };
   const cleanTrack: TrackFeature = {
     type: 'Feature',
     properties: { id, distancesM: track.properties.distancesM },
     geometry: { type: 'LineString', coordinates: coords },
   };
-  return { ok: true, route: { data, track: cleanTrack, gpx: body.gpx as string, summary: summaryOf(data, coords) } };
+  return { ok: true, data, track: cleanTrack };
 }
 
 /** The library-list entry for a route (RouteSummary), with its outline drawn from the track. */

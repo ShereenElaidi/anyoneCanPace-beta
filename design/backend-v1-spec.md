@@ -30,7 +30,10 @@ never new permissions. **[approved: "roles"; assumed: kept apart from plans]**
 - There is exactly one admin. The admin is the Auth0 user ID in the server setting
   `ADMIN_AUTH0_ID`, never a role stored in the database, so no database bug can
   create a second admin. **[assumed]**
-- Extra locks on admin requests **[open: both need checking during step 1]**:
+- **For now [approved 2026-12-02]:** admin requests that change data need a
+  sign-in in the last 10 minutes. The two locks below stay unchecked and can
+  replace or join it later.
+- Extra locks on admin requests **[open: both still unchecked]**:
   - *A passkey sign-in.* Only works if Auth0's sign-in token says how the person
     signed in. If it doesn't, require a sign-in in the last 10 minutes instead.
   - *Cloudflare Access in front of `/api/admin/*`.* Access normally protects a
@@ -80,8 +83,9 @@ never new permissions. **[approved: "roles"; assumed: kept apart from plans]**
     as the first-launch offline fallback, before the app has fetched the list.
   - Once the app has fetched the public list, it uses that (and its saved copy
     offline) instead of the built-in files, even where they differ.
-  - The Sunday dashboard picks its route by ID from the public library
-    (`event.json` keeps the ID) instead of reading `manifest.json`.
+  - The Sunday dashboard shows no route; it only uses route names for route
+    advisories, which come from the public list instead of `manifest.json`.
+    (Corrected 2026-12-02: `event.json` has no route ID.)
   - The dev route editor (`?edit`) and `npm run routes` stay for development and
     tests, not for publishing.
 - **Attribution:** public routes show the uploader's display name and username
@@ -588,8 +592,45 @@ Reports: 20 per account per day. Lookups: enough for a few builds a day
 3. Public library from the database: migrate built-in routes, switch the library
    and Sunday dashboard to it, freeze the repo route files, pacer uploads, edit
    and withdraw, change log, admin withdraw/restore/delete.
+   **Plan [approved 2026-12-02]:**
+   - **Live stays on the built-in routes** until it gets its own D1 and Auth0
+     apps. Only builds with accounts (beta) read the public library from D1.
+   - **3a Server:** `migrations/0003_public_routes.sql` (`public_routes`,
+     `route_changes`); `GET /api/public/routes` and `/:id` (anyone; withdrawn
+     only for owner/admin, "not found" otherwise); admin = `ADMIN_AUTH0_ID`.
+     **Import:** an admin-only `POST /api/admin/import-built-in-routes` adds every
+     built-in route missing from D1, owned by the admin, with its ID and
+     verification (reviewer, date) kept. Run once per database by the admin
+     while signed in; running it again changes nothing. Cross-user tests.
+     **3a built 2026-12-02** (`migrations/0003_public_routes.sql`,
+     `server/db.ts`, `prepareBuiltIn` in `server/routes.ts`, `server/handler.ts`):
+     the app sends its built-in routes (data + track) from Account → "Public
+     library (admin)" → IMPORT BUILT-IN ROUTES; the server checks each like an
+     upload (keeping ID and review, no GPX) and adds the missing ones, each with
+     an "imported" change-log entry. Other users get "not found" for
+     `/api/admin/*`; admin changes need a sign-in in the last 10 minutes.
+     The app doesn't read the public library yet (3b).
+   - **3b App:** with accounts, the Route Library, route pages, `?route=` links,
+     route advisories and the dashboard's route names use the public list, with
+     a copy on the device for offline ("from <time>"), like My routes. Before
+     the first fetch, the built-in files are the fallback.
+   - **3c Publishing + pacers:** add-a-route offers "My routes" or "Public
+     library" to pacers and the admin; confirm sharing rights; map-area check;
+     5 a day for pacers; published as unverified. **Promote/demote is brought
+     forward from step 5:** a small admin screen (find by username → pacer or
+     runner). Demoting sets `owner_can_edit` false on their routes.
+   - **3d Edit, withdraw, review, change log:** `PATCH`, withdraw, admin
+     restore/delete, `POST …/review`; server-side checks with `edits.ts` and
+     the description/tag/advisory validators; the existing review resets;
+     every change in `route_changes`, shown to the owner and admin. Edit
+     screens reuse the add-a-route turn editor. Admin writes need a recent
+     sign-in (§1).
+   - **3e Freeze:** README and CLAUDE.md say `src/data/routes/` is the offline
+     fallback only; `npm run routes` and `?edit` are for development and tests.
+     The "a person adds the reviewed line in `verification.test.ts`" rule then
+     covers only those frozen files.
 4. Reports, complaint box and in-app notification badges.
-5. Admin: promote/demote pacers, moderation, disable accounts.
+5. Admin: moderation (reset names), disable accounts. (Promote/demote moved to 3c.)
 6. Before launch: privacy email address, privacy policy, terms of use, privacy
    assessment, retention clean-up job.
 7. Later: suggest a personal route for the public library; build routes on a map.

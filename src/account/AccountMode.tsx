@@ -12,6 +12,7 @@ import {
   finishOnboarding,
   getMe,
   goToSignIn,
+  importBuiltInRoutes,
   listSessions,
   newRecoveryCode,
   recover,
@@ -19,6 +20,7 @@ import {
   signOutDevice,
   updateProfile,
   type DeviceSession,
+  type ImportResult,
   type Me,
   type MyRouteSummary,
 } from './api';
@@ -409,6 +411,7 @@ function SettingsView({
         <p className="acct-small">{user.isAdmin ? 'Admin' : ROLE_LABEL[user.role]}</p>
       </section>
       <MyRoutesSection />
+      {user.isAdmin && <ImportBuiltInSection />}
       <ProfileForm me={me} onChanged={onChanged} />
       <RecoverySection onCode={onCode} />
       <DevicesSection />
@@ -660,6 +663,66 @@ function MyRoutesSection() {
         </ul>
       )}
       {routes && routes.length === 0 && <p>No routes yet.</p>}
+    </section>
+  );
+}
+
+/**
+ * Admin only (spec §12 step 3a): copies the routes built into the app into the
+ * public library, keeping their IDs. Safe to repeat: routes already there are
+ * left alone.
+ */
+function ImportBuiltInSection() {
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<ImportResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const run = async () => {
+    setBusy(true);
+    setError(null);
+    setResult(null);
+    try {
+      const { manifest, loadRoute } = await import('../sixk/data');
+      const routes = await Promise.all(manifest.routes.map((r) => loadRoute(r.id).then(({ data, track }) => ({ data, track }))));
+      setResult(await importBuiltInRoutes(routes));
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="acct-card" aria-labelledby="acct-import-title">
+      <h2 id="acct-import-title" className="acct__h2">
+        Public library (admin)
+      </h2>
+      <p className="acct-small">
+        Copies the routes built into the app into the public library, with their reviews. Routes already there are left as they are.
+      </p>
+      {error && (
+        <p className="acct-error" role="alert">
+          {error}
+        </p>
+      )}
+      {result && (
+        <div role="status">
+          <p>
+            Added {result.added.length}
+            {result.added.length > 0 && `: ${result.added.join(', ')}`}. Already there: {result.skipped.length}.
+          </p>
+          {result.failed.length > 0 && (
+            <ul className="acct-error">
+              {result.failed.map((f, i) => (
+                <li key={f.id ?? i}>
+                  {f.id ?? 'A route'} wasn’t added: {f.problems.join('; ')}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+      <button type="button" className="btn btn--secondary btn--small" disabled={busy} onClick={run}>
+        {busy ? 'IMPORTING…' : 'IMPORT BUILT-IN ROUTES'}
+      </button>
     </section>
   );
 }

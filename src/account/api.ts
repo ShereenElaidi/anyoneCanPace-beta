@@ -102,5 +102,17 @@ export const saveMyRoute = (body: unknown) => call<{ route: MyRouteSummary }>('P
 
 export const deleteMyRoute = (id: string) => call<{ ok: true }>('DELETE', `/api/me/routes/${encodeURIComponent(id)}`);
 
+// ---------- admin ----------
+
+export interface ImportResult {
+  added: string[];
+  skipped: string[];
+  failed: { id: string | null; problems: string[] }[];
+}
+
+/** Copies the app's built-in routes into the public library; ones already there are left alone. */
+export const importBuiltInRoutes = (routes: { data: unknown; track: unknown }[]) =>
+  call<ImportResult>('POST', '/api/admin/import-built-in-routes', { routes });
+
 /** For the route builder's lookups (src/myRoutes/build.ts): throws ApiError, whose status tells it whether to retry. */
 export const postApi = (path: string, body: unknown) => call<unknown>('POST', path, body);
