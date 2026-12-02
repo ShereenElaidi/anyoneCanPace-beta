@@ -664,6 +664,12 @@ Reports: 20 per account per day. Lookups: enough for a few builds a day
      fallback only; `npm run routes` and `?edit` are for development and tests.
      The "a person adds the reviewed line in `verification.test.ts`" rule then
      covers only those frozen files.
+     **3e done 2026-12-02:** README ("Adding or editing a route", "Accounts →
+     Public library") and CLAUDE.md say so. Until live moves to the database
+     it still shows the repo files, so a fix live needs right away may still
+     be made there, then the same way in the library. **Step 3 is complete.**
+     Left for later: an editing screen for route advisories (the API takes
+     them).
 4. Reports, complaint box and in-app notification badges.
 5. Admin: moderation (reset names), disable accounts. (Promote/demote moved to 3c.)
 6. Before launch: privacy email address, privacy policy, terms of use, privacy
