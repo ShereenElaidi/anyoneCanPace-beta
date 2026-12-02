@@ -70,7 +70,10 @@ describe('public library list', () => {
   it('online: the server’s live routes, saved on this device with the time', async () => {
     const list = await loadPublicList(1000);
     expect(list).toMatchObject({ source: 'server', savedAt: 1000 });
-    expect(list.routes.map((r) => r.id)).toEqual(['server-loop']); // withdrawn ones aren't listed
+    // A withdrawn route only comes to its owner and the admin: listed for them, never saved on the device.
+    expect(list.routes.map((r) => r.id)).toEqual(['server-loop', 'old-loop']);
+    online = false;
+    expect((await loadPublicList()).routes.map((r) => r.id)).toEqual(['server-loop']);
   });
 
   it('offline: the saved list, saying when it was fetched; with none saved, the built-in routes', async () => {
@@ -133,6 +136,38 @@ describe('Route Library with the public library', () => {
     expect(await screen.findByText('Added to the library by Sam (@sam_runs).')).toBeTruthy();
     expect(location.search).toBe('?route=server-loop');
     expect(screen.queryByRole('button', { name: /^Pi Day/ })).toBeNull();
+  });
+
+  it('its pacer sees their withdrawn route marked, and a panel to manage their route; a change reloads route and list', async () => {
+    let name = 'Server Loop';
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (path === '/api/public/routes') return json({ routes: [{ ...serverSummary, name }, withdrawn] });
+      if (path === '/api/public/routes/server-loop' && init?.method === 'PATCH') {
+        name = 'Sam Loop';
+        return json({ data: { ...serverRoute, name }, changed: true, verificationReset: false });
+      }
+      if (path === '/api/public/routes/server-loop') {
+        return json({ data: { ...serverRoute, name }, track: serverTrack, status: 'live', manage: { canEdit: true, canSeeHistory: true, isAdmin: false } });
+      }
+      if (path === '/api/me') return json({ state: 'signed-out' });
+      return json({ error: 'not-found' }, 404);
+    });
+    render(<SixKMode onSwitchMode={() => {}} />);
+    expect((await screen.findByRole('button', { name: /Old Loop/ })).textContent).toMatch(/Withdrawn: only you and the admin see it/);
+    fireEvent.click(screen.getByRole('button', { name: /Server Loop/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'EDIT DETAILS' }));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Sam Loop' } });
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE DETAILS' }));
+    expect(await screen.findByRole('heading', { name: 'Sam Loop' })).toBeTruthy();
+    expect(vi.mocked(fetch).mock.calls.filter(([p]) => p === '/api/public/routes').length).toBeGreaterThan(1);
+  });
+
+  it('signed out, a route page has no manage panel', async () => {
+    render(<SixKMode onSwitchMode={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Server Loop/ }));
+    expect(await screen.findByRole('heading', { name: 'Server Loop' })).toBeTruthy();
+    expect(screen.queryByText('Manage this route')).toBeNull();
   });
 
   it('a shared link to a route only the server has opens it', async () => {

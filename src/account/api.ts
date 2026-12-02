@@ -2,7 +2,7 @@
  * The app's side of the accounts API (server/handler.ts). Same origin, so the
  * HttpOnly session cookie goes along by itself; the app never sees it.
  */
-import type { RouteSummary } from '../nav/types';
+import type { RouteData, RouteSummary } from '../nav/types';
 
 export interface AccountUser {
   username: string;
@@ -107,6 +107,36 @@ export const deleteMyRoute = (id: string) => call<{ ok: true }>('DELETE', `/api/
 /** Publishes a route built on the device (pacers and the admin). `confirmRights`: they said they may share it. */
 export const publishRoute = (body: Record<string, unknown>) =>
   call<{ route: MyRouteSummary }>('POST', '/api/public/routes', { ...body, confirmRights: true });
+
+/** Managing a library route (step 3d): its pacer owner and the admin. */
+const publicPath = (id: string, action = '') => `/api/public/routes/${encodeURIComponent(id)}${action}`;
+
+export type RouteEdits = Partial<Pick<RouteData, 'name' | 'place' | 'description' | 'tags' | 'notes' | 'startStreet' | 'turns' | 'advisories'>>;
+
+export const editPublicRoute = (id: string, edits: RouteEdits) =>
+  call<{ data: RouteData; changed: boolean; verificationReset: boolean }>('PATCH', publicPath(id), edits);
+
+export type ReviewChoice = { status: 'unverified' } | { status: 'desk-reviewed' } | { status: 'field-verified'; ranOn: string };
+
+export const reviewPublicRoute = (id: string, review: ReviewChoice) => call<{ data: RouteData }>('POST', publicPath(id, '/review'), review);
+
+export const withdrawPublicRoute = (id: string) => call<{ status: string }>('POST', publicPath(id, '/withdraw'));
+
+export const restorePublicRoute = (id: string) => call<{ status: string }>('POST', publicPath(id, '/restore'));
+
+export const deletePublicRoute = (id: string) => call<{ ok: true }>('DELETE', publicPath(id));
+
+export interface RouteChange {
+  id: string;
+  at: number;
+  summary: string;
+  /** Null once that account is gone. */
+  by: { username: string; displayName: string } | null;
+  byAdmin: boolean;
+  fields: { field: string; before: unknown; after: unknown }[];
+}
+
+export const listRouteChanges = (id: string) => call<{ changes: RouteChange[] }>('GET', publicPath(id, '/changes'));
 
 // ---------- admin ----------
 

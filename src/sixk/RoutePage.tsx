@@ -13,15 +13,19 @@ import { verificationText } from '../nav/verification';
 import { ROUTE_MAPS, useRouteMap } from './map/routeTiles';
 
 const loadRouteMap = () => import('./map/RouteMap');
+// Managing a library route (step 3d): accounts builds only, so the live build has none of it.
+const loadManage = __ACCOUNTS__ ? () => import('./manage/ManageRoute') : null;
 
 interface Props {
   route: LoadedRoute;
   onStart: () => void;
   /** One of the signed-in person's own routes: private, so no share link (spec §3). */
   personal?: boolean;
+  /** A library route was changed (or deleted) from this page: reload it and the list. */
+  onChanged?: (what: 'updated' | 'deleted') => void;
 }
 
-export function RoutePage({ route, onStart, personal = false }: Props) {
+export function RoutePage({ route, onStart, personal = false, onChanged = () => {} }: Props) {
   const { data, track } = route;
   const file = advisoriesFile as NoticeFile;
   const sharing = useShareRoute(data);
@@ -132,6 +136,18 @@ export function RoutePage({ route, onStart, personal = false }: Props) {
         <NoticeList notices={notices} lastChecked={file.lastChecked} empty="No advisories for this route right now." />
       </section>
 
+      {loadManage && route.library?.manage && (
+        <Lazy
+          load={loadManage}
+          props={{ route, onChanged }}
+          loading={<p className="loading">Loading…</p>}
+          failed={(retry) => (
+            <button type="button" className="btn btn--secondary btn--small" onClick={retry}>
+              TRY AGAIN
+            </button>
+          )}
+        />
+      )}
       {route.addedBy !== undefined && (
         <p className="credits">
           Added to the library by{' '}

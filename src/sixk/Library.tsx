@@ -102,7 +102,7 @@ export function Library({ routes: allRoutes, listNote, onOpen, pace, sort, filte
   );
 }
 
-export function RouteCard({ route, pace, onOpen }: { route: RouteSummary; pace: number; onOpen: () => void }) {
+export function RouteCard({ route, pace, onOpen }: { route: RouteSummary & { status?: 'live' | 'withdrawn' }; pace: number; onOpen: () => void }) {
   const { distanceM } = route.stats;
   const time = estimateTime(distanceM, pace);
   const tags = (route.tags ?? []).filter((t) => t in ROUTE_TAGS);
@@ -135,6 +135,7 @@ export function RouteCard({ route, pace, onOpen }: { route: RouteSummary; pace: 
       {/* One wrapping row across the card: the climb in words, tags, and a warning if nobody has checked the directions.
           Checked routes say so on the route page, before START ROUTE. */}
       <span className="route-card__chips">
+        {route.status === 'withdrawn' && <span className="tag route-card__withdrawn">Withdrawn: only you and the admin see it</span>}
         <span className="tag tag--plain">{terrainText(route.stats)}</span>
         {tags.map((t) => (
           <span key={t} className={`tag tag--${ROUTE_TAGS[t].tone}`}>

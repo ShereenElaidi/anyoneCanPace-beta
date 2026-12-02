@@ -32,12 +32,12 @@ export async function loadPublicList(now = Date.now()): Promise<PublicList> {
     const res = await fetch('/api/public/routes', { credentials: 'same-origin' });
     if (res.ok) {
       const { routes } = (await res.json()) as { routes: PublicRouteSummary[] };
-      // Withdrawn routes come only to their owner and the admin; managing them is step 3d.
+      // Withdrawn routes come only to their owner and the admin, who see them marked as withdrawn.
+      // The copy on the device keeps only live ones: it's shown whoever is signed in.
       const live = routes.filter((r) => r.status !== 'withdrawn');
       if (live.length > 0) {
-        const list: PublicList = { routes: live, source: 'server', savedAt: now };
-        await copies.put(LIST_KEY, list);
-        return list;
+        await copies.put(LIST_KEY, { routes: live, source: 'server', savedAt: now } satisfies PublicList);
+        return { routes, source: 'server', savedAt: now };
       }
       return builtInList();
     }
@@ -57,6 +57,7 @@ export async function loadPublicRoute(id: string, source: PublicList['source']):
   const builtIn = () => import('./data').then((m) => m.loadRoute(id));
   if (source === 'built-in') return builtIn();
   let body: { data: RouteData; track: TrackFeature; owner?: LoadedRoute['addedBy'] } | null = null;
+  let library: LoadedRoute['library'];
   try {
     const res = await fetch(`/api/public/routes/${encodeURIComponent(id)}`, { credentials: 'same-origin' });
     if (res.status === 404) {
@@ -64,8 +65,18 @@ export async function loadPublicRoute(id: string, source: PublicList['source']):
       throw new Error('This route isn’t in the library any more.');
     }
     if (!res.ok) throw new TypeError('server unavailable');
-    body = (await res.json()) as { data: RouteData; track: TrackFeature; owner: LoadedRoute['addedBy'] };
-    await copies.put(routeKey(id), { data: body.data, track: body.track, owner: body.owner });
+    const fresh = (await res.json()) as {
+      data: RouteData;
+      track: TrackFeature;
+      owner: LoadedRoute['addedBy'];
+      status?: 'live' | 'withdrawn';
+      manage?: NonNullable<LoadedRoute['library']>['manage'];
+    };
+    body = fresh;
+    // What the viewer may do is never saved: it's only known online, for whoever is signed in now.
+    library = { status: fresh.status ?? 'live', manage: fresh.manage ?? null };
+    if (library.status === 'live') await copies.put(routeKey(id), { data: fresh.data, track: fresh.track, owner: fresh.owner });
+    else await copies.remove(routeKey(id));
   } catch (err) {
     if (!(err instanceof TypeError)) throw err; // a network failure is a TypeError: use a copy
     body = await copies.read(routeKey(id));
@@ -83,10 +94,14 @@ export async function loadPublicRoute(id: string, source: PublicList['source']):
     track: body.track,
     prepared: prepareRoute(body.track.geometry.coordinates, body.data.turns),
     ...(body.owner !== undefined ? { addedBy: body.owner } : {}),
+    ...(library ? { library } : {}),
   };
 }
 
-/** Every route's own advisories, as notices for the dashboard (as advisories/routeAdvisories.ts does for the built-in files). */
+/** Every live route's own advisories, as notices for the dashboard (as advisories/routeAdvisories.ts does for the built-in files). */
 export function publicRouteNotices(routes: PublicRouteSummary[]): Notice[] {
-  return routes.flatMap((r) => (r.advisories ?? []).map((a, i) => ({ id: `${r.id}-${i}`, route: r.id, kind: 'manual' as const, ...a })));
+  return routes.filter((r) => r.status !== 'withdrawn').flatMap((r) => (r.advisories ?? []).map((a, i) => ({ id: `${r.id}-${i}`, route: r.id, kind: 'manual' as const, ...a })));
 }
+
+/** Forgets a route's copy on this device (after the admin deletes it). */
+export const forgetPublicRoute = (id: string) => copies.remove(routeKey(id));

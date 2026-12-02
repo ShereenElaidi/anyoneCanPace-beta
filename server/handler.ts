@@ -15,10 +15,10 @@ import {
   passwordResetLink,
 } from './auth0.ts';
 import { hmac, newRecoveryCode, normalizeRecoveryCode, randomToken, sameString, sha256 } from './crypto.ts';
-import { accountsDb, type AccountsDb, type PublicRouteListRow, type SessionRow, type UserRow } from './db.ts';
+import { accountsDb, type AccountsDb, type PublicRouteListRow, type PublicRouteRow, type RouteChangeRow, type SessionRow, type UserRow } from './db.ts';
 import type { Env } from './types.ts';
 import { elevationRequest, lookupElevation, lookupStreets, streetsQuery } from './lookups.ts';
-import { editPersonalRoute, montrealDate, prepareBuiltIn, prepareUpload, summaryOf } from './routes.ts';
+import { changedFields, editPersonalRoute, montrealDate, prepareBuiltIn, prepareUpload, reviewRoute, summaryOf } from './routes.ts';
 import { DEFAULT_MAP_OBJECT, serveTile } from './mapTiles.ts';
 import type { RouteData, TrackFeature } from '../src/nav/types.ts';
 import { inside, publicRouteArea } from '../src/sixk/map/mapArea.ts';
@@ -191,7 +191,53 @@ async function publicViewer(request: Request, db: AccountsDb, env: Env, now: num
   const current = await currentSession(request, db, now);
   const user = current?.user;
   if (!user || user.disabled_at) return null;
-  return { userId: user.id, isAdmin: isAdminUser(user, env) };
+  return { userId: user.id, isAdmin: isAdminUser(user, env), role: user.role };
+}
+
+type Viewer = NonNullable<Awaited<ReturnType<typeof publicViewer>>>;
+
+/**
+ * What someone may do with a public route (spec §2 "Who changes what"):
+ * - see it: live, or withdrawn and theirs, or the admin;
+ * - edit and withdraw it: the admin, or its pacer owner unless it's an admin
+ *   route or they've been demoted (`owner_can_edit`);
+ * - see its change log: the admin and its owner.
+ */
+function publicRights(row: PublicRouteRow, viewer: Viewer | null) {
+  const isAdmin = !!viewer?.isAdmin;
+  const isOwner = !!viewer && row.owner_id !== null && row.owner_id === viewer.userId;
+  return {
+    visible: row.status === 'live' || isAdmin || isOwner,
+    canEdit: isAdmin || (isOwner && row.owner_is_admin === 0 && row.owner_can_edit === 1 && viewer.role === 'pacer'),
+    canSeeHistory: isAdmin || isOwner,
+    isAdmin,
+  };
+}
+
+const FIELD_WORDS: Record<string, string> = {
+  name: 'name', place: 'place', description: 'description', tags: 'tags', notes: 'notes',
+  startStreet: 'start street', turns: 'turns', advisories: 'advisories', verification: 'review',
+};
+
+/** "Edited name and turns", for the change log. */
+function editSummary(fields: string[], reset: boolean): string {
+  const words = fields.filter((f) => f !== 'verification').map((f) => FIELD_WORDS[f] ?? f);
+  const list = words.length <= 1 ? words.join('') : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`;
+  return `Edited ${list}${reset ? '. The review went back to unverified' : ''}`;
+}
+
+/** A change-log entry as the owner and the admin see it. */
+function changeView(c: RouteChangeRow, env: Env) {
+  const before = c.before ? (JSON.parse(c.before) as RouteData) : null;
+  const after = c.after ? (JSON.parse(c.after) as RouteData) : null;
+  return {
+    id: c.id,
+    at: c.at,
+    summary: c.summary,
+    by: c.username && c.display_name ? { username: c.username, displayName: c.display_name } : null,
+    byAdmin: !!env.ADMIN_AUTH0_ID && c.auth0_id === env.ADMIN_AUTH0_ID,
+    fields: before && after ? changedFields(before, after) : [],
+  };
 }
 
 // ---------- the API ----------
@@ -325,10 +371,10 @@ export async function handle(request: Request, env: Env, now = Date.now()): Prom
     const publicMatch = /^\/api\/public\/routes\/([^/]+)$/.exec(path);
     if (publicMatch && method === 'GET') {
       const row = await db.publicRoute(decodeURIComponent(publicMatch[1]));
-      const viewer = row && row.status !== 'live' ? await publicViewer(request, db, env, now) : null;
+      const viewer = row ? await publicViewer(request, db, env, now) : null;
+      const rights = row && publicRights(row, viewer);
       // A withdrawn route is "not found" unless it's yours or you're the admin (spec §9).
-      const visible = row && (row.status === 'live' || viewer?.isAdmin || (row.owner_id !== null && row.owner_id === viewer?.userId));
-      if (!row || !visible) return problem(404, 'not-found', 'Not found.');
+      if (!row || !rights?.visible) return problem(404, 'not-found', 'Not found.');
       return json({
         data: JSON.parse(row.data),
         track: JSON.parse(row.track),
@@ -336,11 +382,13 @@ export async function handle(request: Request, env: Env, now = Date.now()): Prom
         owner: ownerOf(row),
         ownerIsAdmin: row.owner_is_admin === 1,
         updatedAt: row.updated_at,
+        // What the signed-in viewer may do with it (step 3d); absent when signed out.
+        ...(viewer ? { manage: { canEdit: rights.canEdit, canSeeHistory: rights.canSeeHistory, isAdmin: rights.isAdmin } } : {}),
       });
     }
 
     // ----- everything below needs a session -----
-    if (!path.startsWith('/api/me') && !path.startsWith('/api/lookup/') && !path.startsWith('/api/admin/') && path !== '/api/public/routes') {
+    if (!path.startsWith('/api/me') && !path.startsWith('/api/lookup/') && !path.startsWith('/api/admin/') && !path.startsWith('/api/public/routes')) {
       return problem(404, 'not-found', 'Not found.');
     }
     const current = await currentSession(request, db, now);
@@ -539,6 +587,88 @@ export async function handle(request: Request, env: Env, now = Date.now()): Prom
         },
         201,
       );
+    }
+
+    // ----- managing a public route: edit, review, withdraw, restore, delete, change log (spec §2, step 3d) -----
+    const manageMatch = /^\/api\/public\/routes\/([^/]+)(?:\/(review|withdraw|restore|changes))?$/.exec(path);
+    if (manageMatch) {
+      const routeId = decodeURIComponent(manageMatch[1]);
+      const action = manageMatch[2] ?? null;
+      const row = await db.publicRoute(routeId);
+      const rights = row && publicRights(row, { userId: user.id, isAdmin, role: user.role });
+      if (!row || !rights?.visible) return problem(404, 'not-found', 'Not found.');
+
+      if (action === 'changes' && method === 'GET') {
+        if (!rights.canSeeHistory) return problem(403, 'not-yours', 'Only the route’s owner and the admin can see its changes.');
+        const changes = await db.routeChanges(routeId);
+        return json({ changes: changes.map((c) => changeView(c, env)) });
+      }
+
+      const adminOnly = (action === 'restore' && method === 'POST') || (action === null && method === 'DELETE');
+      const ownerOrAdmin = (action === null && method === 'PATCH') || ((action === 'review' || action === 'withdraw') && method === 'POST');
+      if (!adminOnly && !ownerOrAdmin) return problem(404, 'not-found', 'Not found.');
+      if (adminOnly && !isAdmin) return problem(403, 'admin-only', 'Only the admin can do that.');
+      if (!rights.canEdit) {
+        return problem(403, 'cannot-edit', row.owner_is_admin === 1 ? 'Only the admin can change this route.' : 'Only the route’s pacer and the admin can change it.');
+      }
+      if (isAdmin && !signedInRecently(current.session, now)) {
+        return problem(403, 'sign-in-again', 'For admin changes, sign out and sign in again (it’s been more than 10 minutes).');
+      }
+
+      const existing = JSON.parse(row.data) as RouteData;
+      const track = JSON.parse(row.track) as TrackFeature;
+      const today = montrealDate(now);
+      const reviewer = `${user.display_name} (@${user.username})`;
+      const entry = (summary: string, after: RouteData | null) => ({
+        id: randomToken(12),
+        actorId: user.id,
+        summary,
+        before: row.data,
+        after: after ? JSON.stringify(after) : null,
+      });
+      const saved = (data: RouteData) => ({
+        data,
+        summary: { ...summaryOf(data, track.geometry.coordinates), advisories: data.advisories, status: row.status, updatedAt: now },
+      });
+
+      if (action === null && method === 'PATCH') {
+        const body = await readJson(request);
+        if ('review' in body || 'verification' in body) return problem(400, 'invalid-edit', 'Reviews are saved on their own.', { problems: ['use the review instead'] });
+        const result = editPersonalRoute(existing, body, { today, reviewer });
+        if (!result.ok) return problem(400, 'invalid-edit', 'These changes can’t be saved.', { problems: result.errors.slice(0, 20) });
+        const fields = changedFields(existing, result.data).map((f) => f.field);
+        if (fields.length === 0) return json({ ...saved(existing), verificationReset: false, changed: false });
+        const { data, summary } = saved(result.data);
+        await db.updatePublicRoute(routeId, JSON.stringify(summaryOf(data, track.geometry.coordinates)), JSON.stringify(data), entry(editSummary(fields, result.verificationReset), data), now);
+        return json({ data, summary, verificationReset: result.verificationReset, changed: true });
+      }
+
+      if (action === 'review') {
+        const result = reviewRoute(existing, await readJson(request), { today, reviewer });
+        if (!result.ok) return problem(400, 'invalid-review', 'This review can’t be saved.', { problems: result.errors.slice(0, 5) });
+        const { data, summary } = saved(result.data);
+        const v = data.verification;
+        const words = v.status === 'unverified' ? 'Marked unverified' : v.status === 'desk-reviewed' ? 'Desk-reviewed' : `Field-verified (ran it ${v.date})`;
+        await db.updatePublicRoute(routeId, JSON.stringify(summaryOf(data, track.geometry.coordinates)), JSON.stringify(data), entry(words, data), now);
+        return json({ data, summary });
+      }
+
+      if (action === 'withdraw') {
+        if (row.status === 'withdrawn') return json({ status: 'withdrawn' });
+        await db.setPublicRouteStatus(routeId, 'withdrawn', entry('Withdrawn from the library', existing), now);
+        return json({ status: 'withdrawn' });
+      }
+
+      if (action === 'restore') {
+        if (row.status === 'live') return json({ status: 'live' });
+        await db.setPublicRouteStatus(routeId, 'live', entry('Restored to the library', existing), now);
+        return json({ status: 'live' });
+      }
+
+      // DELETE, admin: only once withdrawn, so nothing live disappears in one step.
+      if (row.status !== 'withdrawn') return problem(409, 'withdraw-first', 'Withdraw the route first, then delete it.');
+      await db.deletePublicRoute(routeId, entry('Deleted for good', null), now);
+      return json({ ok: true });
     }
 
     // ----- personal routes: only ever the signed-in person's own -----

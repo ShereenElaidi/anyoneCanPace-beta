@@ -1063,3 +1063,49 @@
   display: flex;
   gap: 8px;
 }
+
+/* Managing a library route (accounts builds): owner pacer and admin. */
+.route-card__withdrawn {
+  border-style: dashed;
+  border-color: var(--asphalt);
+  font-weight: 800;
+}
+
+.manage-route {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.manage-route__status {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  border: var(--line) dashed var(--asphalt);
+  border-radius: 10px;
+  font-weight: 700;
+}
+
+.manage-route__buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.manage-route__review {
+  display: grid;
+  gap: 0.5rem;
+  justify-items: start;
+}
+
+.manage-route__history summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.manage-route__changes > li {
+  padding: 0.4rem 0;
+  border-top: 1px solid rgba(44, 44, 42, 0.2);
+}

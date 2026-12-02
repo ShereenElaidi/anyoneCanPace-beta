@@ -46,11 +46,39 @@ export interface PublicRouteListRow {
 export interface PublicRouteRow extends PublicRouteListRow {
   data: string;
   track: string;
+  /** 0 once the owner was demoted: only the admin edits it from then on. */
+  owner_can_edit: number;
+}
+
+/** A change-log entry, with who made it (NULL names once that account is gone). */
+export interface RouteChangeRow {
+  id: string;
+  actor_id: string | null;
+  at: number;
+  summary: string;
+  before: string | null;
+  after: string | null;
+  username: string | null;
+  display_name: string | null;
+  auth0_id: string | null;
+}
+
+/** One change to a public route, for the change log. */
+export interface ChangeEntry {
+  id: string;
+  actorId: string;
+  summary: string;
+  before: string | null;
+  after: string | null;
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export function accountsDb(db: D1Database) {
+  const logChange = (routeId: string, c: ChangeEntry, now: number) =>
+    db
+      .prepare('INSERT INTO route_changes (id, route_id, actor_id, at, summary, before, after) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .bind(c.id, routeId, c.actorId, now, c.summary, c.before, c.after);
   return {
     // ---------- users ----------
     userById: (id: string) => db.prepare('SELECT * FROM users WHERE id = ?').bind(id).first<UserRow>(),
@@ -203,7 +231,8 @@ export function accountsDb(db: D1Database) {
     publicRoute: (id: string) =>
       db
         .prepare(
-          `SELECT p.id, p.summary, p.data, p.track, p.status, p.owner_id, p.owner_is_admin, p.updated_at, u.username, u.display_name
+          `SELECT p.id, p.summary, p.data, p.track, p.status, p.owner_id, p.owner_is_admin, p.owner_can_edit, p.updated_at,
+                  u.username, u.display_name
            FROM public_routes p LEFT JOIN users u ON u.id = p.owner_id WHERE p.id = ?`,
         )
         .bind(id)
@@ -274,13 +303,37 @@ export function accountsDb(db: D1Database) {
           .bind(role === 'pacer' ? 1 : 0, userId),
       ]),
 
-    /** A route's change log, newest first. */
+    /** A route's change log, newest first, with who made each change. */
     routeChanges: (routeId: string) =>
       db
-        .prepare('SELECT id, actor_id, at, summary FROM route_changes WHERE route_id = ? ORDER BY at DESC')
+        .prepare(
+          `SELECT c.id, c.actor_id, c.at, c.summary, c.before, c.after, u.username, u.display_name, u.auth0_id
+           FROM route_changes c LEFT JOIN users u ON u.id = c.actor_id
+           WHERE c.route_id = ? ORDER BY c.at DESC, c.rowid DESC`,
+        )
         .bind(routeId)
-        .all<{ id: string; actor_id: string | null; at: number; summary: string }>()
+        .all<RouteChangeRow>()
         .then((r) => r.results),
+
+    /** New details or turns for a public route, logged with before and after. */
+    updatePublicRoute: (id: string, summary: string, data: string, change: ChangeEntry, now: number) =>
+      db.batch([
+        db.prepare('UPDATE public_routes SET summary = ?, data = ?, updated_at = ? WHERE id = ?').bind(summary, data, now, id),
+        logChange(id, change, now),
+      ]),
+
+    /** Withdraw (hidden from the library, not deleted) or restore a public route, logged. */
+    setPublicRouteStatus: (id: string, status: 'live' | 'withdrawn', change: ChangeEntry, now: number) =>
+      db.batch([
+        db
+          .prepare('UPDATE public_routes SET status = ?, withdrawn_at = ?, updated_at = ? WHERE id = ?')
+          .bind(status, status === 'withdrawn' ? now : null, now, id),
+        logChange(id, change, now),
+      ]),
+
+    /** Deletes a public route for good (admin). Its change log stays, with a "deleted" entry (§11: kept 2 years). */
+    deletePublicRoute: (id: string, change: ChangeEntry, now: number) =>
+      db.batch([db.prepare('DELETE FROM public_routes WHERE id = ?').bind(id), logChange(id, change, now)]),
 
     // ---------- rate limits ----------
     async countAttempts(kind: string, key: string, now: number): Promise<number> {

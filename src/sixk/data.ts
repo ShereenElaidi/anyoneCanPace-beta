@@ -23,6 +23,11 @@ export interface LoadedRoute {
    * account is gone ("former pacer"). Absent for built-in and personal routes.
    */
   addedBy?: { displayName: string; username: string } | null;
+  /** A public-library route fetched from the server (accounts builds): its status, and what the signed-in viewer may do. */
+  library?: {
+    status: 'live' | 'withdrawn';
+    manage: { canEdit: boolean; canSeeHistory: boolean; isAdmin: boolean } | null;
+  };
 }
 
 const cache = new Map<string, Promise<LoadedRoute>>();

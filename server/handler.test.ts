@@ -780,3 +780,164 @@ describe('pacers and publishing', () => {
     expect((await admin.patch(`/api/admin/users/${id}`, { role: 'pacer' })).status).toBe(403);
   });
 });
+
+// ---------- editing, reviewing, withdrawing and the change log (step 3d) ----------
+
+import { montrealDate } from './routes.ts';
+
+/** The admin, a pacer (Sam) with one published route, and a runner (Ana). */
+async function libraryWithPacerRoute() {
+  const { b: admin } = await signedUp('auth0|admin', 'shereen', 'Shereen');
+  const { b: sam } = await signedUp('auth0|sam', 'sam_runs', 'Sam');
+  const { b: ana } = await signedUp('auth0|ana', 'ana_runs', 'Ana');
+  await makePacer(admin, 'sam_runs');
+  const id = (await publish(sam)).body.route.id as string;
+  return { admin, sam, ana, id, url: `/api/public/routes/${id}` };
+}
+
+const read = async (b: ReturnType<typeof browser>, path: string) => {
+  const res = await b.get(path);
+  return { status: res.status, body: (await res.json()) as Record<string, any> };
+};
+const send = async (res: Promise<Response>) => {
+  const r = await res;
+  return { status: r.status, body: (await r.json()) as Record<string, any> };
+};
+
+describe('managing public routes', () => {
+  it('the pacer edits their route; everyone sees the change; it goes in the change log with before and after', async () => {
+    const { sam, url, id } = await libraryWithPacerRoute();
+    const edited = await send(sam.patch(url, { name: 'Pi Day Loop', description: 'Flat and shady.' }));
+    expect(edited.status).toBe(200);
+    expect(edited.body).toMatchObject({ changed: true, verificationReset: false, data: { name: 'Pi Day Loop' } });
+    expect((await listPublic(browser())).find((r) => r.id === id)?.name).toBe('Pi Day Loop');
+
+    const log = await read(sam, `${url}/changes`);
+    expect(log.status).toBe(200);
+    expect(log.body.changes.map((c: any) => c.summary)).toEqual(['Edited name and description', 'Published']);
+    expect(log.body.changes[0]).toMatchObject({ by: { username: 'sam_runs', displayName: 'Sam' }, byAdmin: false });
+    expect(log.body.changes[0].fields).toEqual([
+      { field: 'name', before: 'Pi Day', after: 'Pi Day Loop' },
+      expect.objectContaining({ field: 'description', after: 'Flat and shady.' }),
+    ]);
+
+    // Nothing changed: nothing logged.
+    expect((await send(sam.patch(url, { name: 'Pi Day Loop' }))).body.changed).toBe(false);
+    expect((await read(sam, `${url}/changes`)).body.changes).toHaveLength(2);
+    // Bad edits are refused with the route editor's reasons.
+    const bad = await send(sam.patch(url, { name: '', stats: {} }));
+    expect(bad.status).toBe(400);
+    expect(bad.body.problems.join(' ')).toMatch(/can't be edited/);
+  });
+
+  it('nobody else edits, withdraws or sees the log of a pacer’s route', async () => {
+    const { admin, ana, url } = await libraryWithPacerRoute();
+    const { b: other } = await signedUp('auth0|lee', 'lee_paces', 'Lee');
+    await makePacer(admin, 'lee_paces');
+    for (const b of [ana, other]) {
+      expect((await b.patch(url, { name: 'Mine now' })).status).toBe(403);
+      expect((await b.post(`${url}/withdraw`)).status).toBe(403);
+      expect((await b.post(`${url}/review`, { status: 'desk-reviewed' })).status).toBe(403);
+      expect((await b.get(`${url}/changes`)).status).toBe(403);
+      expect((await read(b, url)).body.manage).toEqual({ canEdit: false, canSeeHistory: false, isAdmin: false });
+    }
+    expect((await browser().patch(url, { name: 'x' })).status).toBe(401);
+    expect((await browser().get(`${url}/changes`)).status).toBe(401);
+    expect((await read(browser(), url)).body.manage).toBeUndefined();
+    expect((await ana.patch('/api/public/routes/no-such-route', { name: 'x' })).status).toBe(404);
+  });
+
+  it('reviews: desk-reviewed today or field-verified on the day run, always by the signed-in person; changing turns resets it', async () => {
+    const { sam, url } = await libraryWithPacerRoute();
+    const today = montrealDate(Date.now());
+    expect((await sam.patch(url, { review: 'desk-reviewed' })).status).toBe(400); // reviews have their own endpoint
+    expect((await send(sam.post(`${url}/review`, { status: 'field-verified' }))).status).toBe(400); // needs the day it was run
+    expect((await send(sam.post(`${url}/review`, { status: 'field-verified', ranOn: '2999-01-01' }))).status).toBe(400);
+
+    const ran = await send(sam.post(`${url}/review`, { status: 'field-verified', ranOn: '2026-11-15', reviewer: 'Someone else' }));
+    expect(ran.status).toBe(200);
+    expect(ran.body.data.verification).toEqual({ status: 'field-verified', reviewer: 'Sam (@sam_runs)', date: '2026-11-15' });
+    expect(ran.body.summary.verification).toBe('field-verified');
+
+    const desk = await send(sam.post(`${url}/review`, { status: 'desk-reviewed' }));
+    expect(desk.body.data.verification).toEqual({ status: 'desk-reviewed', reviewer: 'Sam (@sam_runs)', date: today });
+
+    const route = (await read(sam, url)).body.data;
+    const turns = route.turns.slice(1);
+    const edited = await send(sam.patch(url, { turns }));
+    expect(edited.body).toMatchObject({ verificationReset: true, data: { verification: { status: 'unverified' } } });
+    const log = (await read(sam, `${url}/changes`)).body.changes;
+    expect(log.map((c: any) => c.summary)).toEqual([
+      'Edited turns. The review went back to unverified',
+      'Desk-reviewed',
+      'Field-verified (ran it 2026-11-15)',
+      'Published',
+    ]);
+  });
+
+  it('withdraw hides it from the library; only the admin restores it, or deletes it once withdrawn; the log stays', async () => {
+    const { admin, sam, ana, url, id } = await libraryWithPacerRoute();
+    expect((await admin.del(url)).status).toBe(409); // withdraw first
+    expect((await sam.post(`${url}/withdraw`)).status).toBe(200);
+    expect((await listPublic(browser())).map((r) => r.id)).not.toContain(id);
+    expect((await ana.get(url)).status).toBe(404);
+    expect((await ana.post(`${url}/withdraw`)).status).toBe(404); // a withdrawn route is "not found" to others
+    expect((await read(sam, url)).body.status).toBe('withdrawn');
+    expect((await sam.post(`${url}/restore`)).status).toBe(403);
+    expect((await sam.del(url)).status).toBe(403);
+
+    expect((await admin.post(`${url}/restore`)).status).toBe(200);
+    expect((await listPublic(browser())).map((r) => r.id)).toContain(id);
+
+    await admin.post(`${url}/withdraw`);
+    expect((await admin.del(url)).status).toBe(200);
+    expect((await admin.get(url)).status).toBe(404);
+    const kept = await env.DB.prepare('SELECT summary FROM route_changes WHERE route_id = ? ORDER BY at, rowid').bind(id).all<{ summary: string }>();
+    expect(kept.results.map((r) => r.summary)).toEqual([
+      'Published',
+      'Withdrawn from the library',
+      'Restored to the library',
+      'Withdrawn from the library',
+      'Deleted for good',
+    ]);
+  });
+
+  it('admin routes: only the admin changes them, with a recent sign-in; admin edits to a pacer’s route show in its log', async () => {
+    const { admin, sam, url } = await libraryWithPacerRoute();
+    await importAll(admin);
+    expect((await sam.patch('/api/public/routes/pi-day', { name: 'Mine' })).status).toBe(403);
+    expect((await sam.post('/api/public/routes/pi-day/withdraw')).status).toBe(403);
+    expect((await sam.get('/api/public/routes/pi-day/changes')).status).toBe(403);
+    expect((await read(admin, '/api/public/routes/pi-day')).body.manage).toEqual({ canEdit: true, canSeeHistory: true, isAdmin: true });
+    expect((await admin.patch('/api/public/routes/pi-day', { place: 'Plateau' })).status).toBe(200);
+
+    expect((await admin.patch(url, { name: 'Fixed by the admin' })).status).toBe(200);
+    const change = (await read(sam, `${url}/changes`)).body.changes[0];
+    expect(change).toMatchObject({ summary: 'Edited name', byAdmin: true, by: { username: 'shereen' } });
+  });
+
+  it('a stale admin sign-in can’t change routes', async () => {
+    const earlier = Date.now() - ADMIN_SIGN_IN_MS - 60_000;
+    const admin = browser();
+    await admin.signIn('auth0|admin', { now: earlier });
+    await admin.post('/api/me/onboarding', { username: 'shereen', displayName: 'Shereen', age14: true }, { now: earlier });
+    const fresh = browser();
+    await fresh.signIn('auth0|admin');
+    await importAll(fresh);
+    const res = await send(admin.patch('/api/public/routes/pi-day', { place: 'Plateau' }));
+    expect(res.status).toBe(403);
+    expect(res.body.error).toBe('sign-in-again');
+    expect((await admin.get('/api/public/routes/pi-day/changes')).status).toBe(200); // reading is fine
+  });
+
+  it('a demoted pacer keeps seeing their route’s log but can’t change it any more', async () => {
+    const { admin, sam, url } = await libraryWithPacerRoute();
+    await makePacer(admin, 'sam_runs', 'runner');
+    const r = await send(sam.patch(url, { name: 'Still mine?' }));
+    expect(r.status).toBe(403);
+    expect(r.body.message).toMatch(/pacer and the admin/);
+    expect((await sam.post(`${url}/withdraw`)).status).toBe(403);
+    expect((await sam.get(`${url}/changes`)).status).toBe(200);
+    expect((await read(sam, url)).body.manage).toEqual({ canEdit: false, canSeeHistory: true, isAdmin: false });
+  });
+});

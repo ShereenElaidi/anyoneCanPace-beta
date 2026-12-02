@@ -84,6 +84,8 @@ export default function SixKMode({ onSwitchMode, openRoute }: Props) {
   // A link to a route this version doesn't have (renamed, removed, or the app is older than the link).
   const [missingRoute, setMissingRoute] = useState(() => !!openRoute && !__ACCOUNTS__ && !linkedRoute);
   const [route, setRoute] = useState<LoadedRoute | null>(null);
+  // Bumped after the route was changed from its page (managing a library route), to load it again.
+  const [reloadRoute, setReloadRoute] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [menuRequest, setMenuRequest] = useState(0);
   // Library settings. The pace and sort order are saved; the filter lasts for this visit only.
@@ -185,7 +187,7 @@ export default function SixKMode({ onSwitchMode, openRoute }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [id, mine, listReady]);
+  }, [id, mine, listReady, reloadRoute]);
 
   const go = useCallback((next: View) => {
     try {
@@ -324,7 +326,18 @@ export default function SixKMode({ onSwitchMode, openRoute }: Props) {
         )}
         {view.name === 'route' &&
           (loaded ? (
-            <RoutePage route={loaded} personal={mine} onStart={() => go({ name: 'follow', id: loaded.data.id, mine })} />
+            <RoutePage
+              route={loaded}
+              personal={mine}
+              onStart={() => go({ name: 'follow', id: loaded.data.id, mine })}
+              onChanged={(what) => {
+                loadList();
+                if (what === 'deleted') {
+                  void publicLibrary().then((m) => m.forgetPublicRoute(loaded.data.id));
+                  go({ name: 'library' });
+                } else setReloadRoute((n) => n + 1);
+              }}
+            />
           ) : (
             <p className="loading">{error ?? 'Loading route…'}</p>
           ))}

@@ -7,7 +7,7 @@
  * positions. Pure: no database, no clock (today is passed in).
  */
 import { outlinePath } from '../scripts/lib/process-route.ts';
-import { applyEdits, NAME_MAX, PLACE_MAX, validateAdvisories, validateTurns } from '../src/dev/routeEditor/edits.ts';
+import { applyEdits, EDITABLE_FIELDS, NAME_MAX, PLACE_MAX, validateAdvisories, validateTurns } from '../src/dev/routeEditor/edits.ts';
 import type { RouteData, RouteKind, RouteSummary, RouteVerification, TrackFeature } from '../src/nav/types.ts';
 import { ROUTE_TAGS, validateDescription, validateTags } from '../src/sixk/describe.ts';
 
@@ -239,6 +239,41 @@ export function editPersonalRoute(
   }
   const result = applyEdits(existing, edits, { tags: ROUTE_TAGS, today: ctx.today });
   return result.data ? { ok: true, data: result.data, verificationReset: result.verificationReset } : { ok: false, errors: result.errors };
+}
+
+/**
+ * A public route's review (spec §2): desk-reviewed today, or field-verified on
+ * the day the reviewer ran it, or back to unverified. The reviewer is always
+ * the signed-in person, never what the request says.
+ */
+export function reviewRoute(
+  existing: RouteData,
+  body: unknown,
+  ctx: { today: string; reviewer: string },
+): { ok: true; data: RouteData } | { ok: false; errors: string[] } {
+  if (!isObject(body)) return { ok: false, errors: ['send a review'] };
+  const { status, ranOn } = body;
+  let verification: RouteVerification;
+  if (status === 'unverified') verification = { status: 'unverified' };
+  else if (status === 'desk-reviewed') verification = { status, reviewer: ctx.reviewer, date: ctx.today };
+  else if (status === 'field-verified') {
+    if (typeof ranOn !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(ranOn) || Number.isNaN(Date.parse(ranOn))) {
+      return { ok: false, errors: ['give the date you ran the route'] };
+    }
+    if (ranOn > ctx.today) return { ok: false, errors: ['the date you ran it can’t be in the future'] };
+    verification = { status, reviewer: ctx.reviewer, date: ranOn };
+  } else return { ok: false, errors: [`unknown review "${String(status)}"`] };
+  const result = applyEdits(existing, { verification }, { tags: ROUTE_TAGS, today: ctx.today });
+  return result.data ? { ok: true, data: result.data } : { ok: false, errors: result.errors };
+}
+
+/** The editable fields that differ between two versions of a route, for the change log. */
+export function changedFields(before: RouteData, after: RouteData): { field: string; before: unknown; after: unknown }[] {
+  return EDITABLE_FIELDS.filter((f) => JSON.stringify(before[f]) !== JSON.stringify(after[f])).map((f) => ({
+    field: f,
+    before: before[f] ?? null,
+    after: after[f] ?? null,
+  }));
 }
 
 /** YYYY-MM-DD in Montréal, for review dates and advisory checks. */

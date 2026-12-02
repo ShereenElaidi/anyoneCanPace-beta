@@ -644,6 +644,22 @@ Reports: 20 per account per day. Lookups: enough for a few builds a day
      every change in `route_changes`, shown to the owner and admin. Edit
      screens reuse the add-a-route turn editor. Admin writes need a recent
      sign-in (§1).
+     **3d built 2026-12-02** (`server/handler.ts` "managing a public route",
+     `reviewRoute`/`changedFields` in `server/routes.ts`,
+     `src/sixk/manage/ManageRoute.tsx`, `src/myRoutes/DetailsFields.tsx`):
+     `PATCH /public/routes/:id` (details, turns, start street, advisories;
+     reviews refused there), `POST …/review` (desk-reviewed today, or
+     field-verified with the day run; reviewer = the signed-in person),
+     `POST …/withdraw`, admin `POST …/restore` and `DELETE` (only once
+     withdrawn), `GET …/changes` (owner and admin; who, when, changed fields).
+     A visible route someone may not change gives 403 with the reason; a
+     withdrawn one stays "not found" to others. Every admin change, its own
+     routes included, needs the recent sign-in. Deleting keeps the change log.
+     The route page shows a "Manage this route" panel to its pacer and the
+     admin (change log only, for a demoted pacer); the library marks their
+     withdrawn routes, which the device's saved copy never keeps. Edits
+     reload the route and the list. Advisories have no editing screen yet
+     (the API takes them).
    - **3e Freeze:** README and CLAUDE.md say `src/data/routes/` is the offline
      fallback only; `npm run routes` and `?edit` are for development and tests.
      The "a person adds the reviewed line in `verification.test.ts`" rule then
