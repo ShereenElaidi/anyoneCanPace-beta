@@ -8,7 +8,10 @@ Each decision is tagged **[approved]** (Shereen's answers in the design discussi
 Scope: pacers and runners upload routes from a GPX, check turns the same way as
 the dev route editor, and keep a private route library across devices. Building
 routes by drawing on a map ("laptop build route") is **coming later** and not
-designed here. **[approved]**
+designed here. **[approved]** *(2026-12-02: prototyped on `feat/draw-route`:
+routing on the device over a walking graph of the Montréal map's area, for
+every signed-in role; the drawn line goes through the same build and checks as
+a GPX. See README "Drawing a route".)*
 
 Budget: **$0**. Every service below is used on its free plan. **[approved]**
 

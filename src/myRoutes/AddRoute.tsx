@@ -4,7 +4,7 @@
  * turns (the route editor's turn screen), name it, save. The draft is kept on
  * the device at every step, so leaving and coming back loses nothing.
  */
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from 'react';
 import { ApiError, postApi, publishRoute, saveMyRoute } from '../account/api';
 import { inside, publicRouteArea } from '../sixk/map/mapArea';
 import { NAME_MAX, validateTurns } from '../dev/routeEditor/edits';
@@ -17,6 +17,8 @@ import { draftStore } from './drafts';
 import { DetailsFields } from './DetailsFields';
 import { insideMapArea, ROUTE_MAPS } from '../sixk/map/routeTiles';
 import '../dev/routeEditor/editor.css';
+// Drawing loads the map and the street network, so only when someone chooses it.
+const DrawRoute = lazy(() => import('../draw/DrawRoute'));
 import '../account/account.css';
 
 interface Props {
@@ -34,7 +36,17 @@ export type Where = 'mine' | 'public';
 /** Public routes stay where the app's map has streets (the server checks the same). */
 const PUBLIC_AREA = publicRouteArea(ROUTE_MAPS);
 
-type Stage = 'pick' | 'building' | 'turns' | 'details' | 'saved';
+type Stage = 'pick' | 'draw' | 'building' | 'turns' | 'details' | 'saved';
+
+/** What the build is doing, in words. */
+const progressText = (step: BuildStep, done?: number, total?: number) =>
+  step === 'cleaning'
+    ? 'Cleaning the file on this device…'
+    : step === 'elevation'
+      ? `Looking up elevation${done !== undefined && total ? ` (${Math.round((100 * done) / total)} %)` : ''}…`
+      : step === 'streets'
+        ? 'Looking up street names… The street-name service is often busy; this can take a minute.'
+        : 'Finding the turns…';
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : 'Something went wrong. Try again.');
 const km = (m: number) => `${(m / 1000).toFixed(1)} km`;
@@ -53,6 +65,9 @@ export default function AddRoute({ draft: resumed = null, canPublish = false, on
   const [error, setError] = useState<string | null>(null);
   const [where, setWhere] = useState<Where>('mine');
   const [rightsConfirmed, setRightsConfirmed] = useState(false);
+  const [progress, setProgress] = useState('');
+  // Where the build started from, to go back there if it fails.
+  const [from, setFrom] = useState<'pick' | 'draw'>('pick');
 
   // Keep the draft on the device whenever it changes (a moment after the last change).
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -64,6 +79,22 @@ export default function AddRoute({ draft: resumed = null, canPublish = false, on
       if (saveTimer.current) clearTimeout(saveTimer.current);
     };
   }, [draft]);
+
+  const build = async (text: string, name: string, trim: { startM: number; endM: number }, source: 'pick' | 'draw') => {
+    setError(null);
+    setFrom(source);
+    setProgress('');
+    setStage('building');
+    try {
+      const built = await buildDraft(text, name, postApi, { trim, onStep: (step, done, total) => setProgress(progressText(step, done, total)) });
+      await draftStore().put(built);
+      setDraft(built);
+      setStage('turns');
+    } catch (err) {
+      setError(errorText(err));
+      setStage(source);
+    }
+  };
 
   const update = (patch: Partial<Draft['data']>) => setDraft((d) => (d ? { ...d, data: { ...d.data, ...patch } } : d));
 
@@ -79,24 +110,37 @@ export default function AddRoute({ draft: resumed = null, canPublish = false, on
         </p>
       )}
 
-      {(stage === 'pick' || stage === 'building') && (
-        <PickAndBuild
-          building={stage === 'building'}
-          onBuild={async (text, name, trim, onStep) => {
-            setError(null);
-            setStage('building');
-            try {
-              const built = await buildDraft(text, name, postApi, { trim, onStep });
-              await draftStore().put(built);
-              setDraft(built);
-              setStage('turns');
-            } catch (err) {
-              setError(errorText(err));
+      {stage === 'building' && from === 'pick' && (
+        <p className="add-route__progress" role="status" aria-live="polite">
+          {progress || 'Starting…'}
+        </p>
+      )}
+
+      {stage === 'pick' && (
+        <>
+          <div className="add-route__methods">
+            <button type="button" className="btn btn--block" onClick={() => setStage('draw')}>
+              DRAW ON THE MAP
+            </button>
+            <p className="acct-small">Click from point to point and the route follows the streets. Works inside the app’s map area. Or upload a GPX:</p>
+          </div>
+          <PickAndBuild onBuild={(text, name, trim) => void build(text, name, trim, 'pick')} onCancel={() => onDone()} />
+        </>
+      )}
+
+      {/* Kept on screen while its route builds, so a failed build goes back to the drawing as it was. */}
+      {(stage === 'draw' || (stage === 'building' && from === 'draw')) && (
+        <Suspense fallback={<p className="add-route__progress">Loading…</p>}>
+          <DrawRoute
+            busy={stage === 'building' ? progress || 'Starting…' : null}
+            error={error}
+            onDrawn={(gpx, name) => void build(gpx, name, { startM: 0, endM: 0 }, 'draw')}
+            onCancel={() => {
+              setError(null);
               setStage('pick');
-            }
-          }}
-          onCancel={() => onDone()}
-        />
+            }}
+          />
+        </Suspense>
       )}
 
       {stage === 'turns' && draft && (
@@ -171,11 +215,11 @@ export default function AddRoute({ draft: resumed = null, canPublish = false, on
 
 function Steps({ stage }: { stage: Stage }) {
   const steps: [Stage, string][] = [
-    ['pick', 'File'],
+    ['pick', 'Route'],
     ['turns', 'Turns'],
     ['details', 'Details'],
   ];
-  const at = steps.findIndex(([s]) => s === stage);
+  const at = steps.findIndex(([s]) => s === (stage === 'draw' ? 'pick' : stage));
   return (
     <ol className="add-route__steps" aria-label="Steps">
       {steps.map(([s, label], i) => (
@@ -190,19 +234,16 @@ function Steps({ stage }: { stage: Stage }) {
 // ---------- 1. the file ----------
 
 function PickAndBuild({
-  building,
   onBuild,
   onCancel,
 }: {
-  building: boolean;
-  onBuild: (text: string, name: string, trim: { startM: number; endM: number }, onStep: (s: BuildStep, done?: number, total?: number) => void) => void;
+  onBuild: (text: string, name: string, trim: { startM: number; endM: number }) => void;
   onCancel: () => void;
 }) {
   const [file, setFile] = useState<File | null>(null);
   const [name, setName] = useState('');
   const [startM, setStartM] = useState(0);
   const [endM, setEndM] = useState(0);
-  const [progress, setProgress] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
 
   const submit = async (e: FormEvent) => {
@@ -211,26 +252,8 @@ function PickAndBuild({
     if (!name.trim()) return setProblem('Give the route a name.');
     setProblem(null);
     const text = await file.text();
-    onBuild(text, name.trim(), { startM, endM }, (step, done, total) =>
-      setProgress(
-        step === 'cleaning'
-          ? 'Cleaning the file on this device…'
-          : step === 'elevation'
-            ? `Looking up elevation${done !== undefined && total ? ` (${Math.round((100 * done) / total)} %)` : ''}…`
-            : step === 'streets'
-              ? 'Looking up street names… The street-name service is often busy; this can take a minute.'
-              : 'Finding the turns…',
-      ),
-    );
+    onBuild(text, name.trim(), { startM, endM });
   };
-
-  if (building) {
-    return (
-      <p className="add-route__progress" role="status" aria-live="polite">
-        {progress || 'Starting…'}
-      </p>
-    );
-  }
 
   return (
     <form className="add-route__form" onSubmit={(e) => void submit(e)}>

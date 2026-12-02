@@ -15,7 +15,7 @@ function render() {
   );
 }
 
-// Dev only: `?duck-sheet`, `?meeting-map` and `?edit` (the route editor, src/dev/routeEditor/) open a
+// Dev only: `?duck-sheet`, `?meeting-map`, `?draw` and `?edit` (the route editor, src/dev/routeEditor/) open a
 // dev page instead of the app, and `?sim` swaps in a fake GPS that runs along a route (src/dev/simulateGps.ts).
 // `import.meta.env.DEV` is false in production builds, so these branches and their chunks are dropped.
 const params = new URLSearchParams(location.search);
@@ -52,6 +52,17 @@ if (import.meta.env.DEV && params.has('duck-sheet')) {
       ),
     )
     .catch((err) => console.error('Meeting map failed', err));
+} else if (import.meta.env.DEV && params.has('draw')) {
+  // Dev only: `?draw` opens the route drawing screen without an account (src/dev/DrawPage.tsx).
+  import('./dev/DrawPage')
+    .then(({ default: DrawPage }) =>
+      createRoot(document.getElementById('root') as HTMLElement).render(
+        <StrictMode>
+          <DrawPage />
+        </StrictMode>,
+      ),
+    )
+    .catch((err) => console.error('Draw page failed', err));
 } else if (import.meta.env.DEV && params.has('edit')) {
   import('./dev/routeEditor/RouteEditor')
     .then(({ default: RouteEditor }) =>

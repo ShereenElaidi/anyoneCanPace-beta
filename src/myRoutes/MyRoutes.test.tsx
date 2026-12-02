@@ -66,7 +66,7 @@ describe('My routes in the Route Library', () => {
   it('adds a route from My routes when signed in and online, not when offline', async () => {
     render(<SixKMode onSwitchMode={() => {}} />);
     fireEvent.click(await screen.findByRole('button', { name: 'My routes (1)' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'ADD A ROUTE FROM A GPX' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'ADD A ROUTE: DRAW IT OR UPLOAD A GPX' }));
     expect(await screen.findByLabelText('GPX file')).toBeTruthy();
     expect(location.search).not.toContain('route=');
   });
@@ -77,7 +77,7 @@ describe('My routes in the Route Library', () => {
     render(<SixKMode onSwitchMode={() => {}} />);
     fireEvent.click(await screen.findByRole('button', { name: 'My routes (1)' }));
     expect(screen.getByText(/You’re offline/)).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'ADD A ROUTE FROM A GPX' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'ADD A ROUTE: DRAW IT OR UPLOAD A GPX' })).toBeNull();
   });
 
   it('shows no My routes tab when nobody is signed in', async () => {

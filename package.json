@@ -15,7 +15,8 @@
     "test:watch": "vitest",
     "routes": "node scripts/build-routes.ts",
     "map": "node scripts/cut-map.ts",
-    "check:bundle": "node scripts/check-bundle.ts"
+    "check:bundle": "node scripts/check-bundle.ts",
+    "walk-graph": "node scripts/build-walk-graph.ts"
   },
   "dependencies": {
     "maplibre-gl": "^6.16.0",

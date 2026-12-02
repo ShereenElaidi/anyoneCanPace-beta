@@ -36,7 +36,7 @@ export function MyRoutesList({ list, pace, onOpen, onAdd }: Props) {
       )}
       {onAdd && (
         <button type="button" className="btn btn--primary btn--block lib-add" onClick={() => onAdd(null)}>
-          ADD A ROUTE FROM A GPX
+          ADD A ROUTE: DRAW IT OR UPLOAD A GPX
         </button>
       )}
       {onAdd && drafts.length > 0 && (

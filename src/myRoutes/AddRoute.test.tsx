@@ -7,6 +7,30 @@ import { draftStore } from './drafts';
 
 // The map needs WebGL; the turn list around it is what's tested here.
 vi.mock('../dev/routeEditor/EditorMap', () => ({ default: () => <div>map</div> }));
+// The drawing screen needs WebGL and the street network: a stand-in hands back a drawn route
+// (Pi Day's line, positions only, as the real one makes it) and shows what it's told.
+vi.mock('../draw/DrawRoute', () => ({
+  default: ({ onDrawn, onCancel, busy, error }: { onDrawn: (gpx: string, name: string) => void; onCancel: () => void; busy: string | null; error: string | null }) => (
+    <div>
+      <p>drawing screen</p>
+      {busy && <p>busy: {busy}</p>}
+      {error && <p>draw error: {error}</p>}
+      <button type="button" onClick={() => onDrawn(drawnGpx, 'Drawn loop')}>
+        FINISH DRAWING
+      </button>
+      <button type="button" onClick={() => onDrawn('<gpx><trk><trkseg><trkpt lat="45.5" lon="-73.6"/></trkseg></trk></gpx>', 'Too short')}>
+        FINISH TOO SHORT
+      </button>
+      <button type="button" onClick={onCancel}>
+        LEAVE DRAWING
+      </button>
+    </div>
+  ),
+}));
+
+const drawnGpx = `<gpx><trk><trkseg>${[...piDayGpx.matchAll(/lat="([\d.-]+)" lon="([\d.-]+)"/g)]
+  .map((m) => `<trkpt lat="${m[1]}" lon="${m[2]}"/>`)
+  .join('')}</trkseg></trk></gpx>`;
 
 const startLine = [...piDayGpx.matchAll(/lat="([\d.-]+)" lon="([\d.-]+)"/g)].slice(0, 6).map((m) => ({ lat: +m[1], lon: +m[2] }));
 
@@ -144,5 +168,35 @@ describe('trimming', () => {
 
   it('refuses to trim away almost the whole route', () => {
     expect(() => trimPoints(line, 500, 500)).toThrow(/Trim less/);
+  });
+
+  it('a drawn route goes through the same build and turn check as a file', async () => {
+    const saved = mockServer();
+    render(<AddRoute onDone={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'DRAW ON THE MAP' }));
+    expect(await screen.findByText('drawing screen')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'FINISH DRAWING' }));
+
+    expect(await screen.findByText(/turns found/, {}, { timeout: 5000 })).toBeTruthy();
+    // Drawn, not recorded: no GPS-wobble warning, nothing removed, nothing trimmed.
+    expect(screen.queryByText(/GPS wobble/)).toBeNull();
+    expect(screen.queryByText(/Removed from the file/)).toBeNull();
+    expect(screen.queryByText(/Trimmed/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'NEXT: NAME AND DETAILS' }));
+    expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Drawn loop');
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE TO MY ROUTES' }));
+    expect(await screen.findByText(/is in your routes/)).toBeTruthy();
+    expect(saved[0].data.name).toBe('Drawn loop');
+  });
+
+  it('a drawing whose build fails stays on screen, with the reason', async () => {
+    mockServer();
+    render(<AddRoute onDone={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'DRAW ON THE MAP' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'FINISH TOO SHORT' }));
+    expect(await screen.findByText(/draw error: /)).toBeTruthy();
+    expect(screen.getByText('drawing screen')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'LEAVE DRAWING' }));
+    expect(screen.getByLabelText('GPX file')).toBeTruthy();
   });
 });
